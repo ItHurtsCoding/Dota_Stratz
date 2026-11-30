@@ -1,0 +1,263 @@
+from __future__ import annotations
+
+from PySide6.QtCore import QTimer
+from PySide6.QtGui import QKeySequence, QShortcut
+from PySide6.QtWidgets import (
+    QComboBox,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QMainWindow,
+    QPushButton,
+    QStackedWidget,
+    QStatusBar,
+    QVBoxLayout,
+    QWidget,
+)
+
+from src.config import GAME_MODES, get_auto_sync_on_startup
+from src.database.db import DatabaseManager
+from src.models.domain import SyncReport
+from src.services.asset_manager import AssetManager
+from src.services.sync_service import SyncService
+from src.ui.icon_cache import IconCache
+from src.ui.pages.meta_page import MetaPage
+from src.ui.pages.overview_page import OverviewPage
+from src.ui.pages.team_page import TeamPage
+from src.ui.styles import DARK_STYLESHEET
+from src.ui.workers import SyncWorker
+
+
+class MainWindow(QMainWindow):
+    """Главное окно десктоп-приложения Dota 2 Meta & Team Tracker."""
+
+    def __init__(
+        self,
+        db: DatabaseManager,
+        sync_service: SyncService,
+        asset_manager: AssetManager | None = None,
+    ) -> None:
+        super().__init__()
+        self.db = db
+        self.sync_service = sync_service
+        self.assets = asset_manager or AssetManager()
+        self.icons = IconCache(self.assets)
+        self._worker: SyncWorker | None = None
+
+        self.setWindowTitle("Dota 2 Meta & Team Tracker (STRATZ)")
+        self.resize(1320, 820)
+        self.setStyleSheet(DARK_STYLESHEET)
+
+        self._build_ui()
+        self._restore_saved_mode()
+        self._refresh_all_views()
+
+        # Горячая клавиша F5 для обновления
+        shortcut = QShortcut(QKeySequence("F5"), self)
+        shortcut.activated.connect(self.trigger_full_sync)
+
+        # Автосинхронизация при запуске (если кэш устарел или пуст)
+        if get_auto_sync_on_startup():
+            QTimer.singleShot(350, self._startup_auto_sync)
+
+    def _build_ui(self) -> None:
+        central = QWidget()
+        self.setCentralWidget(central)
+        outer = QVBoxLayout(central)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+
+        # ---------------- Верхняя панель ----------------
+        top_bar = QFrame()
+        top_bar.setObjectName("TopBar")
+        top_layout = QHBoxLayout(top_bar)
+        top_layout.setContentsMargins(16, 10, 16, 10)
+        top_layout.setSpacing(12)
+
+        app_title = QLabel("DOTA 2 META TRACKER")
+        app_title.setObjectName("AppTitle")
+        top_layout.addWidget(app_title)
+        top_layout.addStretch(1)
+
+        top_layout.addWidget(QLabel("Режим игры:"))
+        self.mode_combo = QComboBox()
+        for gm in GAME_MODES:
+            self.mode_combo.addItem(gm.label, gm.code)
+        self.mode_combo.currentIndexChanged.connect(self._on_game_mode_changed)
+        top_layout.addWidget(self.mode_combo)
+
+        self.refresh_btn = QPushButton("Обновить данные (F5)")
+        self.refresh_btn.setObjectName("PrimaryButton")
+        self.refresh_btn.clicked.connect(self.trigger_full_sync)
+        top_layout.addWidget(self.refresh_btn)
+
+        outer.addWidget(top_bar)
+
+        # ---------------- Тело (Sidebar + Pages) ----------------
+        body = QHBoxLayout()
+        body.setContentsMargins(0, 0, 0, 0)
+        body.setSpacing(0)
+
+        sidebar = QFrame()
+        sidebar.setObjectName("Sidebar")
+        sidebar.setFixedWidth(240)
+        side_layout = QVBoxLayout(sidebar)
+        side_layout.setContentsMargins(12, 16, 12, 12)
+        side_layout.setSpacing(6)
+
+        self.nav_buttons: list[QPushButton] = []
+        nav_items = [
+            ("Основная информация", 0),
+            ("Метовые герои и билды", 1),
+            ("Моя команда", 2),
+        ]
+        for text, page_idx in nav_items:
+            btn = QPushButton(text)
+            btn.setObjectName("NavButton")
+            btn.clicked.connect(lambda _checked=False, idx=page_idx: self._switch_page(idx))
+            side_layout.addWidget(btn)
+            self.nav_buttons.append(btn)
+
+        side_layout.addStretch(1)
+        attr_lbl = QLabel("Data powered by\nSTRATZ.com & Valve Datafeed")
+        attr_lbl.setObjectName("MutedLabel")
+        attr_lbl.setWordWrap(True)
+        side_layout.addWidget(attr_lbl)
+
+        body.addWidget(sidebar)
+
+        # Страницы
+        self.stack = QStackedWidget()
+        self.overview_page = OverviewPage(self.db, self.icons)
+        self.meta_page = MetaPage(self.db, self.icons)
+        self.team_page = TeamPage(self.db, self.icons)
+
+        self.overview_page.token_saved.connect(self._refresh_all_views)
+        self.overview_page.request_download_assets.connect(self.trigger_assets_download)
+        self.meta_page.request_sync_meta.connect(self.trigger_meta_sync)
+        self.meta_page.request_sync_hero_items.connect(self.trigger_hero_items_sync)
+        self.team_page.request_sync_team.connect(self.trigger_team_sync)
+        self.team_page.team_changed.connect(self._refresh_all_views)
+
+        self.stack.addWidget(self.overview_page)
+        self.stack.addWidget(self.meta_page)
+        self.stack.addWidget(self.team_page)
+
+        body.addWidget(self.stack, 1)
+        outer.addLayout(body, 1)
+
+        # Статус-бар
+        self.status_bar = QStatusBar()
+        self.setStatusBar(self.status_bar)
+        self.status_bar.showMessage("Готово. Данные загружены из локальной БД.")
+
+        self._switch_page(0)
+
+    def _restore_saved_mode(self) -> None:
+        saved = self.db.get_meta("selected_game_mode", "ALL_PICK_RANKED")
+        idx = self.mode_combo.findData(saved)
+        if idx >= 0:
+            self.mode_combo.blockSignals(True)
+            self.mode_combo.setCurrentIndex(idx)
+            self.mode_combo.blockSignals(False)
+
+    def current_game_mode(self) -> str:
+        return str(self.mode_combo.currentData() or "ALL_PICK_RANKED")
+
+    def _switch_page(self, index: int) -> None:
+        self.stack.setCurrentIndex(index)
+        for i, btn in enumerate(self.nav_buttons):
+            btn.setProperty("active", i == index)
+            btn.style().unpolish(btn)
+            btn.style().polish(btn)
+
+    def _on_game_mode_changed(self) -> None:
+        mode = self.current_game_mode()
+        self.db.set_meta("selected_game_mode", mode)
+        self._refresh_all_views()
+        self.status_bar.showMessage(
+            f"Переключен режим: {self.mode_combo.currentText()} (данные из локальной БД)."
+        )
+
+    def _refresh_all_views(self) -> None:
+        mode = self.current_game_mode()
+        self.overview_page.refresh_from_db(mode)
+        self.meta_page.refresh_from_db(mode)
+        self.team_page.refresh_from_db(mode)
+
+    def _startup_auto_sync(self) -> None:
+        mode = self.current_game_mode()
+        bracket = self.meta_page.current_bracket()
+        position = self.meta_page.current_position()
+        if not self.db.get_heroes() or self.sync_service.is_cache_stale(mode, bracket, position):
+            self.trigger_full_sync()
+
+    def _start_worker(self, worker: SyncWorker, start_msg: str) -> None:
+        if self._worker is not None and self._worker.isRunning():
+            self.status_bar.showMessage("Синхронизация уже выполняется, подождите...")
+            return
+        self._worker = worker
+        self.refresh_btn.setEnabled(False)
+        self.status_bar.showMessage(start_msg)
+        self._worker.finished_report.connect(self._on_sync_finished)
+        self._worker.start()
+
+    def trigger_full_sync(self) -> None:
+        worker = SyncWorker(
+            sync_service=self.sync_service,
+            mode="all",
+            game_mode=self.current_game_mode(),
+            bracket_id=self.meta_page.current_bracket(),
+            position_id=self.meta_page.current_position(),
+            include_constants=True,
+        )
+        self._start_worker(worker, "Синхронизация с Valve Datafeed и STRATZ API...")
+
+    def trigger_meta_sync(self, bracket_id: str, position_id: str) -> None:
+        worker = SyncWorker(
+            sync_service=self.sync_service,
+            mode="meta",
+            game_mode=self.current_game_mode(),
+            bracket_id=bracket_id,
+            position_id=position_id,
+            include_constants=False,
+        )
+        self._start_worker(worker, f"Загрузка меты ({self.current_game_mode()} / {bracket_id} / {position_id})...")
+
+    def trigger_hero_items_sync(self, hero_id: int, bracket_id: str, position_id: str) -> None:
+        worker = SyncWorker(
+            sync_service=self.sync_service,
+            mode="hero_items",
+            game_mode=self.current_game_mode(),
+            bracket_id=bracket_id,
+            position_id=position_id,
+            hero_id=hero_id,
+        )
+        self._start_worker(worker, f"Загрузка популярной сборки предметов для героя #{hero_id}...")
+
+    def trigger_team_sync(self) -> None:
+        worker = SyncWorker(
+            sync_service=self.sync_service,
+            mode="team",
+            game_mode=self.current_game_mode(),
+            include_constants=False,
+        )
+        self._start_worker(worker, f"Загрузка статистики команды ({self.current_game_mode()})...")
+
+    def trigger_assets_download(self) -> None:
+        worker = SyncWorker(
+            sync_service=self.sync_service,
+            mode="assets",
+            asset_manager=self.assets,
+        )
+        self._start_worker(worker, "Скачивание недостающих иконок героев и предметов в D:\\images...")
+
+    def _on_sync_finished(self, report: SyncReport) -> None:
+        self.refresh_btn.setEnabled(True)
+        if self._worker and self._worker.mode == "assets":
+            self.icons.clear()
+        self._refresh_all_views()
+        prefix = "OK: " if report.ok else "Внимание: "
+        self.status_bar.showMessage(
+            f"{prefix}{report.message} (запросов STRATZ: {report.api_calls_made})"
+        )

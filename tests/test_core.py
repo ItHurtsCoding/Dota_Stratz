@@ -1,0 +1,225 @@
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+import pytest
+
+from src.api.stratz_client import StratzCallResult
+from src.config import format_season_rank, normalize_steam_id32
+from src.database.db import DatabaseManager
+from src.models.domain import Hero, Item, PatchInfo
+from src.services.asset_manager import AssetManager, hero_slug, item_slug
+from src.services.sync_service import (
+    SyncService,
+    compute_hero_item_builds,
+    compute_meta_rows_from_win_day,
+)
+
+
+class FakeValveClient:
+    def fetch_heroes(self, language: str = "english"):
+        heroes = [
+            Hero(hero_id=1, name="npc_dota_hero_antimage", display_name="Anti-Mage", ru_name="Anti-Mage" if language == "russian" else "", primary_attr="Ловкость", is_new=False),
+            Hero(hero_id=138, name="npc_dota_hero_muerta", display_name="Muerta", ru_name="Muerta" if language == "russian" else "", primary_attr="Интеллект", is_new=True),
+            Hero(hero_id=145, name="npc_dota_hero_kez", display_name="Kez", ru_name="Kez" if language == "russian" else "", primary_attr="Ловкость", is_new=True),
+        ]
+        return heroes, 200, 42
+
+    def fetch_patches(self, language: str = "english"):
+        return [
+            PatchInfo(version="7.38", release_timestamp=1740000000, is_latest=False),
+            PatchInfo(version="7.42a", release_timestamp=1795507200, is_latest=True),
+        ], 200, 35
+
+    def fetch_items(self, language: str = "english"):
+        return [
+            Item(item_id=1, name="item_blink", display_name="Blink Dagger", is_recipe=False),
+            Item(item_id=116, name="item_black_king_bar", display_name="Black King Bar", is_recipe=False),
+            Item(item_id=115, name="item_recipe_black_king_bar", display_name="BKB Recipe", is_recipe=True),
+        ], 200, 28
+
+
+class FakeStratzClient:
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+
+    def fetch_meta_win_day(self, game_mode="ALL_PICK_RANKED", bracket_id="ALL", position_id="ALL", take_days=14):
+        self.calls.append(f"meta:{game_mode}:{bracket_id}:{position_id}")
+        records = [
+            {"heroId": 1, "day": 1, "matchCount": 100, "winCount": 48},
+            {"heroId": 1, "day": 2, "matchCount": 100, "winCount": 48},
+            {"heroId": 1, "day": 3, "matchCount": 100, "winCount": 52},
+            {"heroId": 1, "day": 4, "matchCount": 100, "winCount": 52},
+            {"heroId": 1, "day": 5, "matchCount": 100, "winCount": 52},
+            {"heroId": 145, "day": 1, "matchCount": 200, "winCount": 110},
+            {"heroId": 145, "day": 5, "matchCount": 200, "winCount": 120},
+        ]
+        return StratzCallResult(
+            data={"heroStats": {"winDay": records}},
+            status_code=200,
+            duration_ms=110,
+            rate_limit_headers={"x-ratelimit-remaining-hour": "1498", "x-ratelimit-limit-hour": "1500"},
+        )
+
+    def fetch_hero_item_builds(self, hero_id=1, bracket_id="ALL", position_id="ALL"):
+        self.calls.append(f"items:{hero_id}:{bracket_id}:{position_id}")
+        return StratzCallResult(
+            data={
+                "heroStats": {
+                    "itemFullPurchase": [
+                        {"itemId": 1, "matchCount": 100, "winCount": 55, "time": 12},
+                        {"itemId": 1, "matchCount": 100, "winCount": 57, "time": 16},
+                        {"itemId": 116, "matchCount": 150, "winCount": 90, "time": 24},
+                    ]
+                }
+            },
+            status_code=200,
+            duration_ms=85,
+            rate_limit_headers={},
+        )
+
+    def fetch_team_players(self, steam_account_ids, game_mode="ALL_PICK_RANKED", hero_take=200):
+        self.calls.append(f"team:{len(steam_account_ids)}:{game_mode}")
+        return StratzCallResult(
+            data={
+                "players": [
+                    {
+                        "steamAccountId": steam_account_ids[0],
+                        "steamAccount": {"id": steam_account_ids[0], "name": "DendiTest", "seasonRank": 73},
+                        "matchCount": 1000,
+                        "winCount": 530,
+                        "heroesPerformance": [
+                            {"heroId": 1, "matchCount": 20, "winCount": 14, "imp": 4.2},
+                            {"heroId": 145, "matchCount": 10, "winCount": 4, "imp": -1.5},
+                        ],
+                    }
+                ]
+            },
+            status_code=200,
+            duration_ms=95,
+            rate_limit_headers={},
+        )
+
+
+def test_normalize_steam_id32() -> None:
+    assert normalize_steam_id32("123456789") == 123456789
+    assert normalize_steam_id32(76561198083722517) == 123456789
+    with pytest.raises(ValueError):
+        normalize_steam_id32("0")
+
+
+def test_format_season_rank() -> None:
+    assert format_season_rank(73) == "Divine 3"
+    assert format_season_rank(80) == "Immortal"
+    assert format_season_rank(None) == "Без ранга"
+
+
+def test_slug_helpers() -> None:
+    assert hero_slug("npc_dota_hero_antimage") == "antimage"
+    assert hero_slug("kez") == "kez"
+    assert item_slug("item_black_king_bar") == "black_king_bar"
+    assert item_slug("item_recipe_mjollnir") == "recipe"
+
+
+def test_compute_meta_rows_delta() -> None:
+    records = [
+        {"heroId": 1, "day": 1, "matchCount": 100, "winCount": 48},
+        {"heroId": 1, "day": 2, "matchCount": 100, "winCount": 48},
+        {"heroId": 1, "day": 3, "matchCount": 100, "winCount": 54},
+        {"heroId": 1, "day": 4, "matchCount": 100, "winCount": 54},
+        {"heroId": 1, "day": 5, "matchCount": 100, "winCount": 54},
+    ]
+    rows = compute_meta_rows_from_win_day(records, "ALL_PICK_RANKED", "ALL", "ALL")
+    assert len(rows) == 1
+    assert rows[0].match_count == 500
+    assert rows[0].win_count == 258
+    assert rows[0].win_rate == 51.6
+    assert rows[0].win_rate_delta == 6.0
+
+
+def test_compute_hero_item_builds() -> None:
+    raw = [
+        {"itemId": 1, "matchCount": 100, "winCount": 50, "time": 10},
+        {"itemId": 1, "matchCount": 100, "winCount": 60, "time": 20},
+    ]
+    rows = compute_hero_item_builds(raw, hero_id=1, bracket_id="ALL", position_id="ALL")
+    assert len(rows) == 1
+    assert rows[0].match_count == 200
+    assert rows[0].win_rate == 55.0
+    assert rows[0].avg_minute == 15.0
+
+
+def test_sync_service_and_db_pipeline(tmp_path: Path) -> None:
+    db = DatabaseManager(db_path=tmp_path / "test.db")
+    db.add_or_update_team_member(123456789, "Капитан", "Pos 1")
+
+    fake_stratz = FakeStratzClient()
+    service = SyncService(db=db, valve_client=FakeValveClient(), stratz_client=fake_stratz)
+
+    report = service.sync_all(game_mode="ALL_PICK_RANKED", bracket_id="ALL", position_id="ALL")
+    assert report.ok is True
+    assert report.heroes_updated == 3
+    assert report.meta_rows_updated == 2
+    assert report.team_players_updated == 1
+    assert report.api_calls_made == 2
+    assert db.get_meta("stratz_x-ratelimit-remaining-hour") == "1498"
+
+    # Проверка справочника предметов и сборки героя
+    items = db.get_items(include_recipes=False)
+    assert len(items) == 2
+    build_rep = service.sync_hero_item_builds(hero_id=1)
+    assert build_rep.ok is True
+    builds = db.get_hero_item_builds(hero_id=1)
+    assert len(builds) == 2
+    assert builds[0].item_name == "Blink Dagger"
+    assert builds[0].avg_minute == 14.0
+
+    # Проверка меты и internal_name для иконок
+    meta = db.get_meta_stats(game_mode="ALL_PICK_RANKED", bracket_id="ALL", position_id="ALL")
+    assert len(meta) == 2
+    assert meta[0].hero_name == "Kez"
+    assert meta[0].hero_internal_name == "npc_dota_hero_kez"
+
+    # Проверка команды
+    team = db.get_team_summaries("ALL_PICK_RANKED")
+    assert len(team) == 1
+    assert team[0].top_hero_name == "Anti-Mage"
+    assert team[0].top_hero_internal_name == "npc_dota_hero_antimage"
+
+    # Каскадное удаление
+    db.remove_team_member(123456789)
+    assert db.get_team_members() == []
+    assert db.get_player_hero_stats(123456789, "ALL_PICK_RANKED") == []
+
+
+def test_gui_headless_smoke(tmp_path: Path) -> None:
+    os.environ["QT_QPA_PLATFORM"] = "offscreen"
+    os.environ["AUTO_SYNC_ON_STARTUP"] = "false"
+
+    from PySide6.QtWidgets import QApplication
+    from src.ui.main_window import MainWindow
+
+    app = QApplication.instance() or QApplication([])
+    db = DatabaseManager(db_path=tmp_path / "ui.db")
+    service = SyncService(db=db, valve_client=FakeValveClient(), stratz_client=FakeStratzClient())
+    db.add_or_update_team_member(123456789, "Tester", "Mid")
+    service.sync_all(game_mode="ALL_PICK_RANKED")
+    service.sync_hero_item_builds(hero_id=145)
+
+    assets = AssetManager(heroes_dir=tmp_path / "heroes", items_dir=tmp_path / "items")
+    win = MainWindow(db=db, sync_service=service, asset_manager=assets)
+    assert win.meta_page.table.rowCount() == 2
+    assert win.meta_page.items_table.rowCount() == 2
+    assert win.team_page.team_table.rowCount() == 1
+    assert win.team_page.heroes_table.rowCount() == 2
+
+    # Переключение режимов не ломает UI
+    idx_sd = win.mode_combo.findData("SINGLE_DRAFT")
+    win.mode_combo.setCurrentIndex(idx_sd)
+    assert win.current_game_mode() == "SINGLE_DRAFT"
+
+    win.close()
+    win.deleteLater()
+    app.processEvents()
+    app.quit()

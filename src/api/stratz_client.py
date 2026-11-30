@@ -1,0 +1,253 @@
+from __future__ import annotations
+
+import time
+from dataclasses import dataclass
+from typing import Any
+
+import requests
+
+from src.config import (
+    BRACKET_OPTIONS,
+    GAME_MODES_BY_CODE,
+    POSITION_OPTIONS,
+    STRATZ_GRAPHQL_URL,
+    STRATZ_USER_AGENT,
+)
+
+VALID_BRACKETS = {code for code, _ in BRACKET_OPTIONS if code != "ALL"}
+VALID_POSITIONS = {code for code, _ in POSITION_OPTIONS if code != "ALL"}
+
+
+class StratzError(RuntimeError):
+    """Базовая ошибка клиента STRATZ."""
+
+
+class StratzAuthError(StratzError):
+    """Отсутствует или невалиден STRATZ API токен."""
+
+
+class StratzRateLimitError(StratzError):
+    """Превышен лимит запросов STRATZ (HTTP 429)."""
+
+
+class StratzQueryError(StratzError):
+    """Ошибка GraphQL запроса или схемы."""
+
+
+@dataclass
+class StratzCallResult:
+    data: dict[str, Any]
+    status_code: int
+    duration_ms: int
+    rate_limit_headers: dict[str, str]
+
+
+class StratzClient:
+    """
+    Клиент STRATZ GraphQL API.
+    - Обязательно передает User-Agent: STRATZ_API и Authorization: Bearer <token>.
+    - Использует batch-запросы (например, players(steamAccountIds: [...])) для экономии лимитов.
+    """
+
+    def __init__(self, token: str, timeout: float = 20.0) -> None:
+        self.token = token.strip()
+        self.timeout = timeout
+        self.session = requests.Session()
+
+    def _ensure_token(self) -> None:
+        if not self.token:
+            raise StratzAuthError(
+                "STRATZ_API_TOKEN не задан. Вставьте ключ в .env или на вкладке «Основная информация»."
+            )
+
+    def execute_query(
+        self, query: str, variables: dict[str, Any] | None = None
+    ) -> StratzCallResult:
+        self._ensure_token()
+        headers = {
+            "Authorization": f"Bearer {self.token}",
+            "User-Agent": STRATZ_USER_AGENT,
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+        }
+        payload: dict[str, Any] = {"query": query}
+        if variables:
+            payload["variables"] = variables
+
+        t0 = time.perf_counter()
+        resp = self.session.post(
+            STRATZ_GRAPHQL_URL,
+            json=payload,
+            headers=headers,
+            timeout=self.timeout,
+        )
+        duration_ms = int((time.perf_counter() - t0) * 1000)
+
+        rl_headers = {
+            k: v
+            for k, v in resp.headers.items()
+            if "ratelimit" in k.lower() or "retry-after" in k.lower()
+        }
+
+        if resp.status_code in (401, 403):
+            raise StratzAuthError(
+                f"STRATZ отклонил авторизацию (HTTP {resp.status_code}). Проверьте STRATZ_API_TOKEN."
+            )
+        if resp.status_code == 429:
+            raise StratzRateLimitError(
+                f"Превышен лимит запросов STRATZ (HTTP 429). Заголовки: {rl_headers}"
+            )
+        if resp.status_code >= 400:
+            raise StratzQueryError(
+                f"STRATZ HTTP {resp.status_code}: {resp.text[:300]}"
+            )
+
+        body = resp.json()
+        if "errors" in body and body["errors"]:
+            msgs = "; ".join(str(e.get("message", e)) for e in body["errors"])
+            raise StratzQueryError(f"STRATZ GraphQL error: {msgs}")
+
+        return StratzCallResult(
+            data=body.get("data") or {},
+            status_code=resp.status_code,
+            duration_ms=duration_ms,
+            rate_limit_headers=rl_headers,
+        )
+
+    def fetch_meta_win_day(
+        self,
+        game_mode: str = "ALL_PICK_RANKED",
+        bracket_id: str = "ALL",
+        position_id: str = "ALL",
+        take_days: int = 14,
+    ) -> StratzCallResult:
+        """
+        1 запрос -> дневная статистика всех героев за последние N дней.
+        Использует проверенные enum-значения (без жесткой привязки к имени GraphQL input-типа).
+        """
+        if game_mode not in GAME_MODES_BY_CODE:
+            raise ValueError(f"Неизвестный режим игры: {game_mode}")
+
+        args: list[str] = [
+            f"take: {int(take_days)}",
+            f"gameModeIds: [{game_mode}]",
+        ]
+        if bracket_id != "ALL":
+            if bracket_id not in VALID_BRACKETS:
+                raise ValueError(f"Неизвестный ранг: {bracket_id}")
+            args.append(f"bracketIds: [{bracket_id}]")
+
+        if position_id != "ALL":
+            if position_id not in VALID_POSITIONS:
+                raise ValueError(f"Неизвестная позиция: {position_id}")
+            args.append(f"positionIds: [{position_id}]")
+
+        args_str = ", ".join(args)
+        query = f"""
+        query MetaWinDay {{
+          heroStats {{
+            winDay({args_str}) {{
+              heroId
+              day
+              matchCount
+              winCount
+            }}
+          }}
+        }}
+        """
+        return self.execute_query(query)
+
+    def fetch_team_players(
+        self,
+        steam_account_ids: list[int],
+        game_mode: str = "ALL_PICK_RANKED",
+        hero_take: int = 200,
+    ) -> StratzCallResult:
+        """
+        1 batch-запрос -> статистика сразу по ВСЕЙ команде в выбранном режиме игры.
+        Экономит до Nx запросов по сравнению с опросом каждого игрока отдельно.
+        """
+        if not steam_account_ids:
+            return StratzCallResult(data={"players": []}, status_code=200, duration_ms=0, rate_limit_headers={})
+
+        if game_mode not in GAME_MODES_BY_CODE:
+            raise ValueError(f"Неизвестный режим игры: {game_mode}")
+
+        mode_num = GAME_MODES_BY_CODE[game_mode].dota_mode_id
+        ids_literal = ", ".join(str(int(sid)) for sid in steam_account_ids)
+
+        query = f"""
+        query TeamPlayersModeStats {{
+          players(steamAccountIds: [{ids_literal}]) {{
+            steamAccountId
+            steamAccount {{
+              id
+              name
+              seasonRank
+            }}
+            matchCount
+            winCount
+            heroesPerformance(request: {{ gameModeIds: [{mode_num}], take: 10000 }}, take: {int(hero_take)}) {{
+              heroId
+              matchCount
+              winCount
+              imp
+            }}
+          }}
+        }}
+        """
+        return self.execute_query(query)
+
+    def fetch_hero_item_builds(
+        self,
+        hero_id: int,
+        bracket_id: str = "ALL",
+        position_id: str = "ALL",
+    ) -> StratzCallResult:
+        """
+        1 запрос -> статистика покупок предметов для конкретного героя (heroStats.itemFullPurchase).
+        """
+        args: list[str] = [f"heroId: {int(hero_id)}"]
+        if bracket_id != "ALL":
+            if bracket_id not in VALID_BRACKETS:
+                raise ValueError(f"Неизвестный ранг: {bracket_id}")
+            args.append(f"bracketBasicIds: [{bracket_id}]")
+        if position_id != "ALL":
+            if position_id not in VALID_POSITIONS:
+                raise ValueError(f"Неизвестная позиция: {position_id}")
+            args.append(f"positionIds: [{position_id}]")
+
+        args_str = ", ".join(args)
+        query = f"""
+        query HeroItemBuilds {{
+          heroStats {{
+            itemFullPurchase({args_str}) {{
+              itemId
+              matchCount
+              winCount
+              time
+            }}
+          }}
+        }}
+        """
+        return self.execute_query(query)
+
+    def fetch_constants(self) -> StratzCallResult:
+        """Резервный запрос констант (герои + патчи), если Valve Datafeed недоступен."""
+        query = """
+        query StratzConstants {
+          constants {
+            heroes {
+              id
+              name
+              displayName
+            }
+            gameVersions {
+              id
+              name
+              asOfDateTime
+            }
+          }
+        }
+        """
+        return self.execute_query(query)

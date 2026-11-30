@@ -1,0 +1,138 @@
+from __future__ import annotations
+
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Iterable
+
+import requests
+
+from src.config import HERO_ICON_URLS, HERO_IMAGES_DIR, ITEM_ICON_URLS, ITEM_IMAGES_DIR
+from src.models.domain import Hero, Item
+
+
+def hero_slug(internal_name: str) -> str:
+    """'npc_dota_hero_antimage' -> 'antimage'."""
+    name = (internal_name or "").strip().lower()
+    if name.startswith("npc_dota_hero_"):
+        name = name[len("npc_dota_hero_") :]
+    return name
+
+
+def item_slug(internal_name: str) -> str:
+    """'item_black_king_bar' -> 'black_king_bar'; рецепты -> 'recipe'."""
+    name = (internal_name or "").strip().lower()
+    if name.startswith("item_"):
+        name = name[len("item_") :]
+    if name.startswith("recipe_"):
+        return "recipe"
+    return name
+
+
+@dataclass
+class DownloadSummary:
+    heroes_downloaded: int = 0
+    heroes_existing: int = 0
+    heroes_failed: int = 0
+    items_downloaded: int = 0
+    items_existing: int = 0
+    items_failed: int = 0
+
+
+class AssetManager:
+    """
+    Управляет локальным кэшем иконок героев и предметов в D:\\images.
+    Не использует STRATZ GraphQL API (0 расхода квот).
+    """
+
+    def __init__(
+        self,
+        heroes_dir: Path | str = HERO_IMAGES_DIR,
+        items_dir: Path | str = ITEM_IMAGES_DIR,
+        timeout: float = 10.0,
+    ) -> None:
+        self.heroes_dir = Path(heroes_dir)
+        self.items_dir = Path(items_dir)
+        self.timeout = timeout
+        self.heroes_dir.mkdir(parents=True, exist_ok=True)
+        self.items_dir.mkdir(parents=True, exist_ok=True)
+
+    def get_hero_icon_path(self, internal_name: str) -> Path | None:
+        slug = hero_slug(internal_name)
+        if not slug:
+            return None
+        path = self.heroes_dir / f"{slug}.png"
+        return path if path.exists() and path.stat().st_size > 200 else None
+
+    def get_item_icon_path(self, internal_name: str) -> Path | None:
+        slug = item_slug(internal_name)
+        if not slug:
+            return None
+        path = self.items_dir / f"{slug}.png"
+        return path if path.exists() and path.stat().st_size > 200 else None
+
+    def count_cached_icons(self) -> tuple[int, int]:
+        heroes_cnt = sum(1 for p in self.heroes_dir.glob("*.png") if p.stat().st_size > 200)
+        items_cnt = sum(1 for p in self.items_dir.glob("*.png") if p.stat().st_size > 200)
+        return heroes_cnt, items_cnt
+
+    def _download_one(self, slug: str, target_path: Path, url_templates: tuple[str, ...]) -> str:
+        """Возвращает 'existing' | 'downloaded' | 'failed'."""
+        if target_path.exists() and target_path.stat().st_size > 200:
+            return "existing"
+
+        headers = {"User-Agent": "Dota2MetaTracker/1.0"}
+        for tpl in url_templates:
+            url = tpl.format(slug=slug)
+            try:
+                resp = requests.get(url, headers=headers, timeout=self.timeout)
+                if resp.status_code == 200 and len(resp.content) > 200:
+                    # Проверяем PNG/JPEG/WEBP сигнатуру, чтобы не сохранять HTML 404
+                    head = resp.content[:12]
+                    if head.startswith(b"\x89PNG") or head.startswith(b"\xff\xd8\xff") or b"WEBP" in head:
+                        target_path.write_bytes(resp.content)
+                        return "downloaded"
+            except Exception:
+                continue
+        return "failed"
+
+    def download_all(
+        self,
+        heroes: Iterable[Hero],
+        items: Iterable[Item],
+        max_workers: int = 12,
+    ) -> DownloadSummary:
+        """Многопоточная докачка только отсутствующих иконок в D:\\images."""
+        summary = DownloadSummary()
+
+        hero_slugs = sorted({hero_slug(h.name) for h in heroes if hero_slug(h.name)})
+        item_slugs = sorted({item_slug(it.name) for it in items if item_slug(it.name)})
+
+        with ThreadPoolExecutor(max_workers=max_workers) as pool:
+            hero_futs = {
+                pool.submit(self._download_one, slug, self.heroes_dir / f"{slug}.png", HERO_ICON_URLS): slug
+                for slug in hero_slugs
+            }
+            for fut in as_completed(hero_futs):
+                st = fut.result()
+                if st == "downloaded":
+                    summary.heroes_downloaded += 1
+                elif st == "existing":
+                    summary.heroes_existing += 1
+                else:
+                    summary.heroes_failed += 1
+
+            item_futs = {
+                pool.submit(self._download_one, slug, self.items_dir / f"{slug}.png", ITEM_ICON_URLS): slug
+                for slug in item_slugs
+            }
+            for fut in as_completed(item_futs):
+                st = fut.result()
+                if st == "downloaded":
+                    summary.items_downloaded += 1
+                elif st == "existing":
+                    summary.items_existing += 1
+                else:
+                    summary.items_failed += 1
+
+        return summary
