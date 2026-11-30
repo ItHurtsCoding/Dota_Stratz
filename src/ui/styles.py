@@ -4,14 +4,14 @@ DARK_STYLESHEET = """
 QMainWindow, QDialog {
     background-color: #0f141b;
     color: #e6edf3;
-    font-family: "Segoe UI", Arial, sans-serif;
+    font-family: "Manrope", "Segoe UI", Arial, sans-serif;
     font-size: 13px;
 }
 
 QWidget {
     background-color: #0f141b;
     color: #e6edf3;
-    font-family: "Segoe UI", Arial, sans-serif;
+    font-family: "Manrope", "Segoe UI", Arial, sans-serif;
     font-size: 13px;
 }
 
@@ -30,23 +30,28 @@ QLabel {
 }
 
 #AppTitle {
-    font-size: 16px;
+    font-family: "Exo 2", "Manrope", "Segoe UI", sans-serif;
+    font-size: 17px;
     font-weight: 700;
     color: #f0b429;
-    letter-spacing: 0.6px;
+    letter-spacing: 0.9px;
 }
 
 #SectionTitle {
-    font-size: 14px;
+    font-family: "Exo 2", "Manrope", "Segoe UI", sans-serif;
+    font-size: 15px;
     font-weight: 700;
     color: #f0f4f8;
+    letter-spacing: 0.2px;
 }
 
 #StageTitle {
+    font-family: "Exo 2", "Manrope", "Segoe UI", sans-serif;
     font-size: 12px;
     font-weight: 700;
     color: #f0b429;
     padding: 4px 2px 2px 2px;
+    letter-spacing: 0.5px;
     text-transform: uppercase;
 }
 
@@ -100,18 +105,21 @@ QLabel#CardTitle {
 }
 
 QLabel#CardValue {
+    font-family: "Exo 2", "Manrope", "Segoe UI", sans-serif;
     color: #ffffff;
-    font-size: 19px;
+    font-size: 20px;
     font-weight: 700;
 }
 
 QLabel#PosBadge {
+    font-family: "Exo 2", "Manrope", "Segoe UI", sans-serif;
     background-color: #233042;
     color: #f0b429;
     border-radius: 4px;
     padding: 2px 6px;
     font-size: 11px;
     font-weight: 700;
+    letter-spacing: 0.3px;
 }
 
 QLabel#RankBadge {

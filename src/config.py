@@ -9,6 +9,8 @@ from dotenv import load_dotenv, set_key
 
 # Корневая директория проекта (E:\stratz)
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
+ASSETS_DIR = PROJECT_ROOT / "assets"
+FONTS_DIR = ASSETS_DIR / "fonts"
 DATA_DIR = PROJECT_ROOT / "data"
 DB_PATH = DATA_DIR / "dota_meta.db"
 ENV_PATH = PROJECT_ROOT / ".env"

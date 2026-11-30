@@ -20,6 +20,7 @@ from src.database.db import DatabaseManager
 from src.models.domain import SyncReport
 from src.services.asset_manager import AssetManager
 from src.services.sync_service import SyncService
+from src.ui.fonts import load_app_fonts
 from src.ui.icon_cache import IconCache
 from src.ui.pages.meta_page import MetaPage
 from src.ui.pages.overview_page import OverviewPage
@@ -47,6 +48,7 @@ class MainWindow(QMainWindow):
 
         self.setWindowTitle("Dota 2 Meta & Team Tracker")
         self.resize(1380, 840)
+        load_app_fonts()
         self.setStyleSheet(DARK_STYLESHEET)
         for icon_path in (APP_ICON_ICO, APP_ICON_PNG):
             if icon_path.exists():

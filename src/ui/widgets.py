@@ -49,7 +49,10 @@ class StatCard(QFrame):
 
     def set_data(self, value: str, subtitle: str = "", value_color: str = "#ffffff") -> None:
         self.value_lbl.setText(value)
-        self.value_lbl.setStyleSheet(f"color: {value_color}; font-size: 19px; font-weight: 700;")
+        self.value_lbl.setStyleSheet(
+            f'font-family: "Exo 2", "Manrope", "Segoe UI", sans-serif; '
+            f"color: {value_color}; font-size: 20px; font-weight: 700;"
+        )
         self.sub_lbl.setText(subtitle)
 
 
@@ -84,9 +87,8 @@ class TierBadgeDelegate(QStyledItemDelegate):
             painter.setBrush(QColor(bg_hex))
             painter.drawRoundedRect(rect, 5, 5)
 
-            font = QFont(option.font)
+            font = QFont("Exo 2", 9)
             font.setBold(True)
-            font.setPointSize(9)
             painter.setFont(font)
             painter.setPen(QColor(fg_hex))
             painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, tier)

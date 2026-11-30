@@ -9,6 +9,7 @@ from PySide6.QtWidgets import QApplication
 from src.config import APP_ICON_ICO, APP_ICON_PNG
 from src.database.db import DatabaseManager
 from src.services.sync_service import SyncService
+from src.ui.fonts import load_app_fonts
 from src.ui.main_window import MainWindow
 
 
@@ -34,6 +35,7 @@ def main() -> int:
     _set_windows_app_id()
     app = QApplication(sys.argv)
     app.setApplicationName("Dota2MetaTracker")
+    load_app_fonts(app)
 
     app_icon = _load_app_icon()
     if not app_icon.isNull():
