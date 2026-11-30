@@ -15,6 +15,8 @@ from src.models.domain import (
     PatchInfo,
     PlayerHeroStat,
     SyncReport,
+    TeamMatch,
+    TeamMatchPlayer,
 )
 
 
@@ -152,6 +154,91 @@ def compute_hero_item_builds(
         )
     rows.sort(key=lambda r: (r.match_count, r.win_rate), reverse=True)
     return rows
+
+
+def normalize_lane_outcome(raw_outcome: str | None, team_is_radiant: bool) -> str:
+    """
+    Переводит STRATZ laneOutcome (RADIANT_STOMP / DIRE_VICTORY / TIE...)
+    относительно стороны нашей команды -> STOMP | WIN | TIE | LOSS | STOMPED | UNKNOWN.
+    """
+    val = str(raw_outcome or "").upper()
+    if val == "TIE":
+        return "TIE"
+    if val not in ("RADIANT_VICTORY", "RADIANT_STOMP", "DIRE_VICTORY", "DIRE_STOMP"):
+        return "UNKNOWN"
+    is_stomp = "STOMP" in val
+    radiant_won = val.startswith("RADIANT_")
+    team_won = radiant_won if team_is_radiant else (not radiant_won)
+    if team_won:
+        return "STOMP" if is_stomp else "WIN"
+    return "STOMPED" if is_stomp else "LOSS"
+
+
+LANE_SCORE_MAP: dict[str, int] = {
+    "STOMP": 2,
+    "WIN": 1,
+    "TIE": 0,
+    "LOSS": -1,
+    "STOMPED": -2,
+    "UNKNOWN": 0,
+}
+
+
+def analyze_match_verdict(
+    is_victory: bool,
+    draft_wr_pct: float | None,
+    nw_lead_10m: int | None,
+    top_lane: str,
+    mid_lane: str,
+    bot_lane: str,
+    avg_imp: float,
+) -> tuple[str, str]:
+    """
+    Формирует понятный вердикт матча:
+    где проиграли из-за пика, где из-за линий, где слили мидгейм/лейт, а где сделали камбэк.
+    """
+    lanes = [top_lane, mid_lane, bot_lane]
+    known_lanes = [l for l in lanes if l != "UNKNOWN"]
+    lane_score = sum(LANE_SCORE_MAP.get(l, 0) for l in lanes)
+    lanes_won = sum(1 for l in lanes if l in ("WIN", "STOMP"))
+    lanes_lost = sum(1 for l in lanes if l in ("LOSS", "STOMPED"))
+    stomped_against = sum(1 for l in lanes if l == "STOMPED")
+    stomped_for = sum(1 for l in lanes if l == "STOMP")
+
+    nw10_txt = ""
+    if nw_lead_10m is not None:
+        nw10_k = nw_lead_10m / 1000.0
+        nw10_txt = f"NW 10м: {nw10_k:+.1f}k"
+
+    draft_txt = f"Пик {draft_wr_pct:.0f}%" if draft_wr_pct is not None else ""
+    lanes_txt = f"Линии {lanes_won}-{lanes_lost}" if known_lanes else ""
+
+    def _join(*parts: str) -> str:
+        return " · ".join(p for p in parts if p)
+
+    if not is_victory:
+        bad_draft = draft_wr_pct is not None and draft_wr_pct < 45.0
+        bad_lanes = lane_score <= -2 or stomped_against >= 1 or (nw_lead_10m is not None and nw_lead_10m <= -2500)
+
+        if bad_draft and bad_lanes:
+            return "Проиграли пик + линии", _join(draft_txt, lanes_txt, nw10_txt)
+        if bad_draft:
+            return "Проиграли из-за пика", _join(draft_txt, lanes_txt or "линии ровные", nw10_txt)
+        if bad_lanes:
+            extra = "стомп линии" if stomped_against >= 1 else lanes_txt
+            return "Проиграли линии", _join(extra, nw10_txt, draft_txt)
+        if avg_imp <= -6.0:
+            return "Низкий импакт", _join(f"Средний IMP {avg_imp:+.1f}", lanes_txt, draft_txt)
+        return "Слили мидгейм / лейт", _join(draft_txt, lanes_txt, nw10_txt)
+
+    # Победа
+    if lane_score <= -2 or (nw_lead_10m is not None and nw_lead_10m <= -2000) or (draft_wr_pct is not None and draft_wr_pct < 44.0):
+        return "Камбэк", _join(draft_txt, lanes_txt, nw10_txt)
+    if lane_score >= 3 or stomped_for >= 1:
+        return "Стомп линий", _join(lanes_txt, nw10_txt, f"IMP {avg_imp:+.1f}")
+    if draft_wr_pct is not None and draft_wr_pct >= 55.0:
+        return "Перепикали", _join(draft_txt, lanes_txt, nw10_txt)
+    return "Уверенная победа", _join(lanes_txt, nw10_txt, f"IMP {avg_imp:+.1f}")
 
 
 class SyncService:
@@ -455,6 +542,168 @@ class SyncService:
             message=f"Команда обновлена: {updated_count} игроков ({game_mode}).",
             api_calls_made=1,
             team_players_updated=updated_count,
+        )
+
+    def sync_team_matches(
+        self,
+        take_per_player: int = 12,
+        game_mode: str | None = None,
+    ) -> SyncReport:
+        """
+        Загружает последние проанализированные матчи для всех игроков команды
+        ЗА 1 ОДИН batch-запрос STRATZ и сохраняет в локальную SQLite БД.
+        """
+        members = self.db.get_team_members()
+        if not members:
+            return SyncReport(
+                ok=True,
+                message="Список команды пуст — добавьте SteamID64 игроков.",
+                api_calls_made=0,
+            )
+
+        team_ids = {m.steam_account_id for m in members}
+        stratz = self._get_stratz_client()
+        mode_arg = None if (not game_mode or game_mode == "ALL") else game_mode
+        op_name = f"players.matches.batch({len(team_ids)},take={take_per_player})"
+
+        try:
+            res = stratz.fetch_team_matches(
+                steam_account_ids=sorted(team_ids),
+                take_per_player=take_per_player,
+                game_mode=mode_arg,
+            )
+            self.db.log_api_call("STRATZ", op_name, res.status_code, res.duration_ms, cost_units=1)
+            self._save_rate_limit_headers(res.rate_limit_headers)
+        except StratzError as exc:
+            self.db.log_api_call("STRATZ", op_name, 0, 0, cost_units=1, error_message=str(exc))
+            return SyncReport(ok=False, message=str(exc), api_calls_made=1)
+        except Exception as exc:
+            self.db.log_api_call("STRATZ", op_name, 0, 0, cost_units=1, error_message=str(exc))
+            return SyncReport(ok=False, message=f"Сетевая ошибка STRATZ: {exc}", api_calls_made=1)
+
+        # Дедуплицируем матчи по match_id (совместные игры приходят от нескольких игроков)
+        raw_matches_by_id: dict[int, dict] = {}
+        for p_block in res.data.get("players") or []:
+            if not p_block:
+                continue
+            for m in p_block.get("matches") or []:
+                if not m or not m.get("id"):
+                    continue
+                mid = int(m["id"])
+                if mid not in raw_matches_by_id:
+                    raw_matches_by_id[mid] = m
+
+        parsed_matches: list[TeamMatch] = []
+        for mid, m in raw_matches_by_id.items():
+            all_players = m.get("players") or []
+            our_players_raw = [p for p in all_players if int(p.get("steamAccountId") or 0) in team_ids]
+            if not our_players_raw:
+                continue
+
+            team_is_radiant = bool(our_players_raw[0].get("isRadiant"))
+            did_radiant_win = bool(m.get("didRadiantWin"))
+            is_victory = did_radiant_win if team_is_radiant else (not did_radiant_win)
+
+            win_rates = m.get("winRates") or []
+            draft_wr_pct: float | None = None
+            if win_rates:
+                r0 = float(win_rates[0])
+                draft_wr_pct = round((r0 if team_is_radiant else (1.0 - r0)) * 100.0, 1)
+
+            nw_leads = m.get("radiantNetworthLeads") or []
+            nw_lead_10m: int | None = None
+            nw_lead_end: int | None = None
+            if nw_leads:
+                idx10 = 10 if len(nw_leads) > 10 else len(nw_leads) - 1
+                raw10 = int(nw_leads[idx10])
+                raw_end = int(nw_leads[-1])
+                nw_lead_10m = raw10 if team_is_radiant else -raw10
+                nw_lead_end = raw_end if team_is_radiant else -raw_end
+
+            top_lane = normalize_lane_outcome(m.get("topLaneOutcome"), team_is_radiant)
+            mid_lane = normalize_lane_outcome(m.get("midLaneOutcome"), team_is_radiant)
+            bot_lane = normalize_lane_outcome(m.get("bottomLaneOutcome"), team_is_radiant)
+
+            team_player_objs: list[TeamMatchPlayer] = []
+            imps: list[int] = []
+            for p in our_players_raw:
+                imp_val = int(p.get("imp") or 0)
+                imps.append(imp_val)
+                item_ids = [
+                    int(p.get(f"item{i}Id") or 0)
+                    for i in range(6)
+                    if int(p.get(f"item{i}Id") or 0) > 0
+                ]
+                team_player_objs.append(
+                    TeamMatchPlayer(
+                        match_id=mid,
+                        steam_account_id=int(p["steamAccountId"]),
+                        alias_name="",
+                        persona_name="",
+                        hero_id=int(p.get("heroId") or 0),
+                        hero_name="",
+                        hero_internal_name="",
+                        is_radiant=bool(p.get("isRadiant")),
+                        is_victory=bool(p.get("isVictory")),
+                        position=str(p.get("position") or ""),
+                        lane=str(p.get("lane") or ""),
+                        imp=imp_val,
+                        award=str(p.get("award") or ""),
+                        kills=int(p.get("kills") or 0),
+                        deaths=int(p.get("deaths") or 0),
+                        assists=int(p.get("assists") or 0),
+                        last_hits=int(p.get("numLastHits") or 0),
+                        denies=int(p.get("numDenies") or 0),
+                        networth=int(p.get("networth") or 0),
+                        gpm=int(p.get("goldPerMinute") or 0),
+                        xpm=int(p.get("experiencePerMinute") or 0),
+                        hero_damage=int(p.get("heroDamage") or 0),
+                        tower_damage=int(p.get("towerDamage") or 0),
+                        item_ids=item_ids,
+                    )
+                )
+
+            avg_imp = round(sum(imps) / len(imps), 1) if imps else 0.0
+            verdict_tag, verdict_reason = analyze_match_verdict(
+                is_victory=is_victory,
+                draft_wr_pct=draft_wr_pct,
+                nw_lead_10m=nw_lead_10m,
+                top_lane=top_lane,
+                mid_lane=mid_lane,
+                bot_lane=bot_lane,
+                avg_imp=avg_imp,
+            )
+
+            parsed_matches.append(
+                TeamMatch(
+                    match_id=mid,
+                    start_timestamp=int(m.get("startDateTime") or 0),
+                    duration_seconds=int(m.get("durationSeconds") or 0),
+                    game_mode=str(m.get("gameMode") or ""),
+                    actual_rank=int(m["actualRank"]) if m.get("actualRank") is not None else None,
+                    team_is_radiant=team_is_radiant,
+                    is_victory=is_victory,
+                    is_parsed=bool(m.get("parsedDateTime")),
+                    draft_wr_pct=draft_wr_pct,
+                    nw_lead_10m=nw_lead_10m,
+                    nw_lead_end=nw_lead_end,
+                    top_lane=top_lane,
+                    mid_lane=mid_lane,
+                    bot_lane=bot_lane,
+                    verdict_tag=verdict_tag,
+                    verdict_reason=verdict_reason,
+                    avg_imp=avg_imp,
+                    players=team_player_objs,
+                )
+            )
+
+        saved = self.db.upsert_team_matches(parsed_matches)
+        self.db.set_meta("last_sync_matches", utc_now_iso())
+        return SyncReport(
+            ok=True,
+            message=f"Загружено матчей команды: {saved} (потрачен ровно 1 запрос STRATZ).",
+            api_calls_made=1,
+            meta_rows_updated=saved,
         )
 
     def sync_all(

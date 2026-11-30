@@ -22,6 +22,7 @@ from src.services.asset_manager import AssetManager
 from src.services.sync_service import SyncService
 from src.ui.fonts import load_app_fonts
 from src.ui.icon_cache import IconCache
+from src.ui.pages.matches_page import MatchesPage
 from src.ui.pages.meta_page import MetaPage
 from src.ui.pages.overview_page import OverviewPage
 from src.ui.pages.settings_page import SettingsPage
@@ -131,6 +132,7 @@ class MainWindow(QMainWindow):
             ("Обзор", 0),
             ("Мета и билды", 1),
             ("Команда", 2),
+            ("Матчи", 3),
         ]
         for text, page_idx in main_nav:
             btn = QPushButton(text)
@@ -143,7 +145,7 @@ class MainWindow(QMainWindow):
 
         settings_btn = QPushButton("Настройки")
         settings_btn.setObjectName("NavButton")
-        settings_btn.clicked.connect(lambda _checked=False: self._switch_page(3))
+        settings_btn.clicked.connect(lambda _checked=False: self._switch_page(4))
         side_layout.addWidget(settings_btn)
         self.nav_buttons.append(settings_btn)
 
@@ -159,6 +161,7 @@ class MainWindow(QMainWindow):
         self.overview_page = OverviewPage(self.db, self.icons)
         self.meta_page = MetaPage(self.db, self.icons)
         self.team_page = TeamPage(self.db, self.icons)
+        self.matches_page = MatchesPage(self.db, self.icons)
         self.settings_page = SettingsPage(self.db, self.icons)
 
         self.overview_page.open_meta_requested.connect(lambda: self._switch_page(1))
@@ -167,12 +170,15 @@ class MainWindow(QMainWindow):
         self.meta_page.request_sync_hero_items.connect(self.trigger_hero_items_sync)
         self.team_page.request_sync_team.connect(self.trigger_team_sync)
         self.team_page.team_changed.connect(self._refresh_all_views)
+        self.matches_page.request_sync_matches.connect(self.trigger_team_matches_sync)
+        self.matches_page.team_changed.connect(self._refresh_all_views)
         self.settings_page.token_saved.connect(self._refresh_all_views)
         self.settings_page.request_download_assets.connect(self.trigger_assets_download)
 
         self.stack.addWidget(self.overview_page)
         self.stack.addWidget(self.meta_page)
         self.stack.addWidget(self.team_page)
+        self.stack.addWidget(self.matches_page)
         self.stack.addWidget(self.settings_page)
 
         body.addWidget(self.stack, 1)
@@ -214,6 +220,7 @@ class MainWindow(QMainWindow):
         self.overview_page.refresh_from_db(mode)
         self.meta_page.refresh_from_db(mode, auto_fetch=False)
         self.team_page.refresh_from_db(mode)
+        self.matches_page.refresh_from_db(mode)
         self.settings_page.refresh_from_db(mode)
 
         last_meta = self.db.get_meta("last_sync_meta", "")
@@ -232,6 +239,7 @@ class MainWindow(QMainWindow):
         self.meta_page.sync_slice_btn.setEnabled(not busy)
         self.meta_page.sync_items_btn.setEnabled(not busy and self.meta_page.has_selected_hero())
         self.team_page.sync_team_btn.setEnabled(not busy)
+        self.matches_page.set_busy(busy)
 
     def _start_worker(self, worker: SyncWorker, start_msg: str) -> None:
         if self._worker is not None and self._worker.isRunning():
@@ -290,6 +298,14 @@ class MainWindow(QMainWindow):
             include_constants=False,
         )
         self._start_worker(worker, f"Обновление статистики команды ({self.current_game_mode()})...")
+
+    def trigger_team_matches_sync(self) -> None:
+        worker = SyncWorker(
+            sync_service=self.sync_service,
+            mode="team_matches",
+            include_constants=False,
+        )
+        self._start_worker(worker, "Загрузка проанализированных матчей команды из STRATZ (1 запрос)...")
 
     def trigger_assets_download(self) -> None:
         worker = SyncWorker(

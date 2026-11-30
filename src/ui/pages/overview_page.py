@@ -162,6 +162,8 @@ class OverviewPage(QWidget):
             item = self.team_strip_layout.takeAt(0)
             w = item.widget()
             if w is not None:
+                w.hide()
+                w.setParent(None)
                 w.deleteLater()
 
     def refresh_from_db(self, game_mode: str) -> None:

@@ -16,6 +16,8 @@ from src.models.domain import (
     PatchInfo,
     PlayerHeroStat,
     PlayerModeSummary,
+    TeamMatch,
+    TeamMatchPlayer,
     TeamMember,
 )
 
@@ -166,6 +168,56 @@ class DatabaseManager:
                 CREATE TABLE IF NOT EXISTS app_metadata (
                     key TEXT PRIMARY KEY,
                     value TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS team_matches (
+                    match_id INTEGER PRIMARY KEY,
+                    start_timestamp INTEGER NOT NULL DEFAULT 0,
+                    duration_seconds INTEGER NOT NULL DEFAULT 0,
+                    game_mode TEXT NOT NULL DEFAULT '',
+                    actual_rank INTEGER,
+                    team_is_radiant INTEGER NOT NULL DEFAULT 1,
+                    is_victory INTEGER NOT NULL DEFAULT 0,
+                    is_parsed INTEGER NOT NULL DEFAULT 0,
+                    draft_wr_pct REAL,
+                    nw_lead_10m INTEGER,
+                    nw_lead_end INTEGER,
+                    top_lane TEXT NOT NULL DEFAULT 'UNKNOWN',
+                    mid_lane TEXT NOT NULL DEFAULT 'UNKNOWN',
+                    bot_lane TEXT NOT NULL DEFAULT 'UNKNOWN',
+                    verdict_tag TEXT NOT NULL DEFAULT '',
+                    verdict_reason TEXT NOT NULL DEFAULT '',
+                    avg_imp REAL NOT NULL DEFAULT 0.0,
+                    updated_at TEXT NOT NULL
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_team_matches_time
+                    ON team_matches (start_timestamp DESC);
+
+                CREATE TABLE IF NOT EXISTS team_match_players (
+                    match_id INTEGER NOT NULL,
+                    steam_account_id INTEGER NOT NULL,
+                    hero_id INTEGER NOT NULL,
+                    is_radiant INTEGER NOT NULL DEFAULT 1,
+                    is_victory INTEGER NOT NULL DEFAULT 0,
+                    position TEXT NOT NULL DEFAULT '',
+                    lane TEXT NOT NULL DEFAULT '',
+                    imp INTEGER NOT NULL DEFAULT 0,
+                    award TEXT NOT NULL DEFAULT '',
+                    kills INTEGER NOT NULL DEFAULT 0,
+                    deaths INTEGER NOT NULL DEFAULT 0,
+                    assists INTEGER NOT NULL DEFAULT 0,
+                    last_hits INTEGER NOT NULL DEFAULT 0,
+                    denies INTEGER NOT NULL DEFAULT 0,
+                    networth INTEGER NOT NULL DEFAULT 0,
+                    gpm INTEGER NOT NULL DEFAULT 0,
+                    xpm INTEGER NOT NULL DEFAULT 0,
+                    hero_damage INTEGER NOT NULL DEFAULT 0,
+                    tower_damage INTEGER NOT NULL DEFAULT 0,
+                    item_ids_csv TEXT NOT NULL DEFAULT '',
+                    PRIMARY KEY (match_id, steam_account_id),
+                    FOREIGN KEY (match_id) REFERENCES team_matches (match_id) ON DELETE CASCADE,
+                    FOREIGN KEY (steam_account_id) REFERENCES team_members (steam_account_id) ON DELETE CASCADE
                 );
                 """
             )
@@ -953,6 +1005,257 @@ class DatabaseManager:
             )
             for row in rows
         ]
+
+    # ------------------------------------------------------------------
+    # Team Analyzed Matches (STRATZ post-match analytics)
+    # ------------------------------------------------------------------
+    def upsert_team_matches(self, matches: list[TeamMatch]) -> int:
+        if not matches:
+            return 0
+        now = utc_now_iso()
+        with self.connect() as conn:
+            for m in matches:
+                conn.execute(
+                    """
+                    INSERT INTO team_matches (
+                        match_id, start_timestamp, duration_seconds, game_mode, actual_rank,
+                        team_is_radiant, is_victory, is_parsed, draft_wr_pct,
+                        nw_lead_10m, nw_lead_end, top_lane, mid_lane, bot_lane,
+                        verdict_tag, verdict_reason, avg_imp, updated_at
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(match_id) DO UPDATE SET
+                        duration_seconds = excluded.duration_seconds,
+                        game_mode = excluded.game_mode,
+                        actual_rank = excluded.actual_rank,
+                        team_is_radiant = excluded.team_is_radiant,
+                        is_victory = excluded.is_victory,
+                        is_parsed = excluded.is_parsed,
+                        draft_wr_pct = excluded.draft_wr_pct,
+                        nw_lead_10m = excluded.nw_lead_10m,
+                        nw_lead_end = excluded.nw_lead_end,
+                        top_lane = excluded.top_lane,
+                        mid_lane = excluded.mid_lane,
+                        bot_lane = excluded.bot_lane,
+                        verdict_tag = excluded.verdict_tag,
+                        verdict_reason = excluded.verdict_reason,
+                        avg_imp = excluded.avg_imp,
+                        updated_at = excluded.updated_at
+                    """,
+                    (
+                        m.match_id,
+                        m.start_timestamp,
+                        m.duration_seconds,
+                        m.game_mode,
+                        m.actual_rank,
+                        1 if m.team_is_radiant else 0,
+                        1 if m.is_victory else 0,
+                        1 if m.is_parsed else 0,
+                        m.draft_wr_pct,
+                        m.nw_lead_10m,
+                        m.nw_lead_end,
+                        m.top_lane,
+                        m.mid_lane,
+                        m.bot_lane,
+                        m.verdict_tag,
+                        m.verdict_reason,
+                        m.avg_imp,
+                        now,
+                    ),
+                )
+                for p in m.players:
+                    csv_items = ",".join(str(i) for i in p.item_ids if i and i > 0)
+                    conn.execute(
+                        """
+                        INSERT INTO team_match_players (
+                            match_id, steam_account_id, hero_id, is_radiant, is_victory,
+                            position, lane, imp, award, kills, deaths, assists,
+                            last_hits, denies, networth, gpm, xpm,
+                            hero_damage, tower_damage, item_ids_csv
+                        )
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        ON CONFLICT(match_id, steam_account_id) DO UPDATE SET
+                            hero_id = excluded.hero_id,
+                            is_radiant = excluded.is_radiant,
+                            is_victory = excluded.is_victory,
+                            position = excluded.position,
+                            lane = excluded.lane,
+                            imp = excluded.imp,
+                            award = excluded.award,
+                            kills = excluded.kills,
+                            deaths = excluded.deaths,
+                            assists = excluded.assists,
+                            last_hits = excluded.last_hits,
+                            denies = excluded.denies,
+                            networth = excluded.networth,
+                            gpm = excluded.gpm,
+                            xpm = excluded.xpm,
+                            hero_damage = excluded.hero_damage,
+                            tower_damage = excluded.tower_damage,
+                            item_ids_csv = excluded.item_ids_csv
+                        """,
+                        (
+                            m.match_id,
+                            p.steam_account_id,
+                            p.hero_id,
+                            1 if p.is_radiant else 0,
+                            1 if p.is_victory else 0,
+                            p.position,
+                            p.lane,
+                            p.imp,
+                            p.award,
+                            p.kills,
+                            p.deaths,
+                            p.assists,
+                            p.last_hits,
+                            p.denies,
+                            p.networth,
+                            p.gpm,
+                            p.xpm,
+                            p.hero_damage,
+                            p.tower_damage,
+                            csv_items,
+                        ),
+                    )
+        return len(matches)
+
+    def get_team_matches(
+        self,
+        steam_account_id: int | None = None,
+        party_only: bool = False,
+        game_mode: str = "ALL",
+        limit: int = 80,
+    ) -> list[TeamMatch]:
+        """Возвращает сохраненные матчи команды с игроками нашей команды."""
+        where_parts: list[str] = [
+            "EXISTS (SELECT 1 FROM team_match_players tmp0 WHERE tmp0.match_id = tm.match_id)"
+        ]
+        params: list[object] = []
+
+        if game_mode and game_mode != "ALL":
+            where_parts.append("tm.game_mode = ?")
+            params.append(game_mode)
+
+        if steam_account_id and steam_account_id > 0:
+            where_parts.append(
+                "EXISTS (SELECT 1 FROM team_match_players tmp1 WHERE tmp1.match_id = tm.match_id AND tmp1.steam_account_id = ?)"
+            )
+            params.append(int(steam_account_id))
+
+        if party_only:
+            where_parts.append(
+                "(SELECT COUNT(*) FROM team_match_players tmp2 WHERE tmp2.match_id = tm.match_id) >= 2"
+            )
+
+        where_sql = " AND ".join(where_parts)
+        params.append(int(limit))
+
+        with self.connect() as conn:
+            m_rows = conn.execute(
+                f"""
+                SELECT * FROM team_matches tm
+                WHERE {where_sql}
+                ORDER BY tm.start_timestamp DESC
+                LIMIT ?
+                """,
+                params,
+            ).fetchall()
+
+            if not m_rows:
+                return []
+
+            match_ids = [int(r["match_id"]) for r in m_rows]
+            placeholders = ",".join("?" for _ in match_ids)
+
+            p_rows = conn.execute(
+                f"""
+                SELECT
+                    tmp.*,
+                    COALESCE(tmem.custom_name, '') AS alias_name,
+                    COALESCE((
+                        SELECT persona_name FROM player_mode_stats pms
+                        WHERE pms.steam_account_id = tmp.steam_account_id
+                        ORDER BY updated_at DESC LIMIT 1
+                    ), '') AS persona_name,
+                    COALESCE(NULLIF(h.display_name, ''), NULLIF(h.ru_name, ''), 'Hero #' || tmp.hero_id) AS hero_name,
+                    COALESCE(h.name, '') AS hero_internal_name
+                FROM team_match_players tmp
+                JOIN team_members tmem ON tmem.steam_account_id = tmp.steam_account_id
+                LEFT JOIN heroes h ON h.hero_id = tmp.hero_id
+                WHERE tmp.match_id IN ({placeholders})
+                ORDER BY CASE WHEN tmem.slot BETWEEN 1 AND 5 THEN tmem.slot ELSE 99 END ASC, tmp.imp DESC
+                """,
+                match_ids,
+            ).fetchall()
+
+            item_name_map = {
+                int(r["item_id"]): str(r["name"] or "")
+                for r in conn.execute("SELECT item_id, name FROM items").fetchall()
+            }
+
+        players_by_match: dict[int, list[TeamMatchPlayer]] = {}
+        for pr in p_rows:
+            mid = int(pr["match_id"])
+            raw_csv = str(pr["item_ids_csv"] or "").strip()
+            item_ids = [int(x) for x in raw_csv.split(",") if x.isdigit() and int(x) > 0]
+            item_names = [item_name_map.get(iid, "") for iid in item_ids]
+            players_by_match.setdefault(mid, []).append(
+                TeamMatchPlayer(
+                    match_id=mid,
+                    steam_account_id=int(pr["steam_account_id"]),
+                    alias_name=str(pr["alias_name"] or pr["persona_name"] or pr["steam_account_id"]),
+                    persona_name=str(pr["persona_name"] or ""),
+                    hero_id=int(pr["hero_id"]),
+                    hero_name=str(pr["hero_name"]),
+                    hero_internal_name=str(pr["hero_internal_name"]),
+                    is_radiant=bool(pr["is_radiant"]),
+                    is_victory=bool(pr["is_victory"]),
+                    position=str(pr["position"] or ""),
+                    lane=str(pr["lane"] or ""),
+                    imp=int(pr["imp"] or 0),
+                    award=str(pr["award"] or ""),
+                    kills=int(pr["kills"] or 0),
+                    deaths=int(pr["deaths"] or 0),
+                    assists=int(pr["assists"] or 0),
+                    last_hits=int(pr["last_hits"] or 0),
+                    denies=int(pr["denies"] or 0),
+                    networth=int(pr["networth"] or 0),
+                    gpm=int(pr["gpm"] or 0),
+                    xpm=int(pr["xpm"] or 0),
+                    hero_damage=int(pr["hero_damage"] or 0),
+                    tower_damage=int(pr["tower_damage"] or 0),
+                    item_ids=item_ids,
+                    item_internal_names=item_names,
+                )
+            )
+
+        result: list[TeamMatch] = []
+        for mr in m_rows:
+            mid = int(mr["match_id"])
+            result.append(
+                TeamMatch(
+                    match_id=mid,
+                    start_timestamp=int(mr["start_timestamp"] or 0),
+                    duration_seconds=int(mr["duration_seconds"] or 0),
+                    game_mode=str(mr["game_mode"] or ""),
+                    actual_rank=int(mr["actual_rank"]) if mr["actual_rank"] is not None else None,
+                    team_is_radiant=bool(mr["team_is_radiant"]),
+                    is_victory=bool(mr["is_victory"]),
+                    is_parsed=bool(mr["is_parsed"]),
+                    draft_wr_pct=float(mr["draft_wr_pct"]) if mr["draft_wr_pct"] is not None else None,
+                    nw_lead_10m=int(mr["nw_lead_10m"]) if mr["nw_lead_10m"] is not None else None,
+                    nw_lead_end=int(mr["nw_lead_end"]) if mr["nw_lead_end"] is not None else None,
+                    top_lane=str(mr["top_lane"] or "UNKNOWN"),
+                    mid_lane=str(mr["mid_lane"] or "UNKNOWN"),
+                    bot_lane=str(mr["bot_lane"] or "UNKNOWN"),
+                    verdict_tag=str(mr["verdict_tag"] or ""),
+                    verdict_reason=str(mr["verdict_reason"] or ""),
+                    avg_imp=float(mr["avg_imp"] or 0.0),
+                    updated_at=str(mr["updated_at"] or ""),
+                    players=players_by_match.get(mid, []),
+                )
+            )
+        return result
 
     # ------------------------------------------------------------------
     # API Usage & Token Quota Logging

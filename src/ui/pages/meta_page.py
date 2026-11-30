@@ -253,6 +253,8 @@ class MetaPage(QWidget):
             item = self.stages_layout.takeAt(0)
             w = item.widget()
             if w is not None:
+                w.hide()
+                w.setParent(None)
                 w.deleteLater()
 
     def _add_item_chip(self, b: HeroItemBuildRow) -> None:

@@ -149,3 +149,55 @@ class SyncReport:
     meta_rows_updated: int = 0
     team_players_updated: int = 0
     warnings: list[str] = field(default_factory=list)
+
+
+@dataclass
+class TeamMatchPlayer:
+    match_id: int
+    steam_account_id: int
+    alias_name: str
+    persona_name: str
+    hero_id: int
+    hero_name: str
+    hero_internal_name: str
+    is_radiant: bool
+    is_victory: bool
+    position: str
+    lane: str
+    imp: int
+    award: str
+    kills: int
+    deaths: int
+    assists: int
+    last_hits: int
+    denies: int
+    networth: int
+    gpm: int
+    xpm: int
+    hero_damage: int
+    tower_damage: int
+    item_ids: list[int] = field(default_factory=list)
+    item_internal_names: list[str] = field(default_factory=list)
+
+
+@dataclass
+class TeamMatch:
+    match_id: int
+    start_timestamp: int
+    duration_seconds: int
+    game_mode: str
+    actual_rank: int | None
+    team_is_radiant: bool
+    is_victory: bool
+    is_parsed: bool
+    draft_wr_pct: float | None
+    nw_lead_10m: int | None
+    nw_lead_end: int | None
+    top_lane: str      # STOMP | WIN | TIE | LOSS | STOMPED | UNKNOWN
+    mid_lane: str
+    bot_lane: str
+    verdict_tag: str
+    verdict_reason: str
+    avg_imp: float
+    updated_at: str = ""
+    players: list[TeamMatchPlayer] = field(default_factory=list)

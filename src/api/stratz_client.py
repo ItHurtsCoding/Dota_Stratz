@@ -201,6 +201,75 @@ class StratzClient:
         """
         return self.execute_query(query)
 
+    def fetch_team_matches(
+        self,
+        steam_account_ids: list[int],
+        take_per_player: int = 12,
+        game_mode: str | None = None,
+    ) -> StratzCallResult:
+        """
+        1 batch-запрос -> последние проанализированные матчи сразу по ВСЕЙ команде.
+        Максимально бережно к квоте STRATZ: 1 запрос на всю команду!
+        """
+        if not steam_account_ids:
+            return StratzCallResult(data={"players": []}, status_code=200, duration_ms=0, rate_limit_headers={})
+
+        req_parts = [f"take: {int(take_per_player)}"]
+        if game_mode and game_mode in GAME_MODES_BY_CODE:
+            mode_num = GAME_MODES_BY_CODE[game_mode].dota_mode_id
+            req_parts.append(f"gameModeIds: [{mode_num}]")
+        req_str = ", ".join(req_parts)
+        ids_literal = ", ".join(str(int(sid)) for sid in steam_account_ids)
+
+        query = f"""
+        query TeamAnalyzedMatches {{
+          players(steamAccountIds: [{ids_literal}]) {{
+            steamAccountId
+            matches(request: {{ {req_str} }}) {{
+              id
+              startDateTime
+              durationSeconds
+              didRadiantWin
+              gameMode
+              actualRank
+              parsedDateTime
+              topLaneOutcome
+              midLaneOutcome
+              bottomLaneOutcome
+              winRates
+              radiantNetworthLeads
+              players {{
+                steamAccountId
+                isRadiant
+                isVictory
+                heroId
+                position
+                lane
+                imp
+                award
+                kills
+                deaths
+                assists
+                numLastHits
+                numDenies
+                networth
+                goldPerMinute
+                experiencePerMinute
+                heroDamage
+                towerDamage
+                item0Id
+                item1Id
+                item2Id
+                item3Id
+                item4Id
+                item5Id
+              }}
+            }}
+          }}
+        }}
+        """
+        return self.execute_query(query)
+
     def fetch_hero_item_builds(
         self,
         hero_id: int,

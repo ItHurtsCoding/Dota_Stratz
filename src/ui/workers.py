@@ -43,6 +43,11 @@ class SyncWorker(QThread):
                 )
             elif self.mode == "team":
                 report = self.sync_service.sync_team(game_mode=self.game_mode)
+            elif self.mode == "team_matches":
+                report = self.sync_service.sync_team_matches(
+                    take_per_player=12,
+                    game_mode=None,
+                )
             elif self.mode == "hero_items":
                 report = self.sync_service.sync_hero_item_builds(
                     hero_id=self.hero_id,

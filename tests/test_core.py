@@ -17,8 +17,10 @@ from src.models.domain import Hero, Item, PatchInfo
 from src.services.asset_manager import AssetManager, hero_slug, item_slug
 from src.services.sync_service import (
     SyncService,
+    analyze_match_verdict,
     compute_hero_item_builds,
     compute_meta_rows_from_win_day,
+    normalize_lane_outcome,
 )
 
 
@@ -103,6 +105,57 @@ class FakeStratzClient:
             },
             status_code=200,
             duration_ms=95,
+            rate_limit_headers={},
+        )
+
+    def fetch_team_matches(self, steam_account_ids, take_per_player=12, game_mode=None):
+        self.calls.append(f"matches:{len(steam_account_ids)}:{take_per_player}")
+        sample_match = {
+            "id": 9000001,
+            "startDateTime": 1795910400,
+            "durationSeconds": 2450,
+            "didRadiantWin": False,
+            "gameMode": "ALL_PICK_RANKED",
+            "actualRank": 72,
+            "parsedDateTime": 1795913000,
+            "topLaneOutcome": "DIRE_STOMP",
+            "midLaneOutcome": "DIRE_VICTORY",
+            "bottomLaneOutcome": "TIE",
+            "winRates": [0.51, 0.45, 0.40],
+            "radiantNetworthLeads": [0, -200, -500, -800, -1100, -1400, -1800, -2200, -2600, -3000, -3500, -9000],
+            "players": [
+                {
+                    "steamAccountId": steam_account_ids[0],
+                    "isRadiant": True,
+                    "isVictory": False,
+                    "heroId": 1,
+                    "position": "POSITION_1",
+                    "lane": "SAFE_LANE",
+                    "imp": -8,
+                    "award": "NONE",
+                    "kills": 5,
+                    "deaths": 7,
+                    "assists": 6,
+                    "numLastHits": 310,
+                    "numDenies": 12,
+                    "networth": 18200,
+                    "goldPerMinute": 540,
+                    "experiencePerMinute": 620,
+                    "heroDamage": 21500,
+                    "towerDamage": 1800,
+                    "item0Id": 1,
+                    "item1Id": 116,
+                    "item2Id": 0,
+                    "item3Id": 0,
+                    "item4Id": 0,
+                    "item5Id": 0,
+                }
+            ],
+        }
+        return StratzCallResult(
+            data={"players": [{"steamAccountId": steam_account_ids[0], "matches": [sample_match]}]},
+            status_code=200,
+            duration_ms=120,
             rate_limit_headers={},
         )
 
@@ -210,6 +263,21 @@ def test_tier_and_relative_time() -> None:
     assert format_relative_time("") == "еще не обновлялось"
 
 
+def test_match_verdict_and_lanes() -> None:
+    assert normalize_lane_outcome("RADIANT_STOMP", True) == "STOMP"
+    assert normalize_lane_outcome("RADIANT_STOMP", False) == "STOMPED"
+    assert normalize_lane_outcome("TIE", False) == "TIE"
+
+    tag1, _ = analyze_match_verdict(False, 41.0, 200, "TIE", "WIN", "TIE", 0.0)
+    assert tag1 == "Проиграли из-за пика"
+
+    tag2, _ = analyze_match_verdict(False, 52.0, -3400, "STOMPED", "LOSS", "TIE", -5.0)
+    assert tag2 == "Проиграли линии"
+
+    tag3, _ = analyze_match_verdict(True, 43.0, -2500, "LOSS", "LOSS", "WIN", 6.0)
+    assert tag3 == "Камбэк"
+
+
 def test_gui_headless_smoke(tmp_path: Path) -> None:
     os.environ["QT_QPA_PLATFORM"] = "offscreen"
     os.environ["AUTO_SYNC_ON_STARTUP"] = "false"
@@ -223,20 +291,23 @@ def test_gui_headless_smoke(tmp_path: Path) -> None:
     db.add_or_update_team_member(123456789, "Tester", "Pos 2 · Мид", slot=2)
     service.sync_all(game_mode="ALL_PICK_RANKED")
     service.sync_hero_item_builds(hero_id=145)
+    m_rep = service.sync_team_matches(take_per_player=5)
+    assert m_rep.ok is True and m_rep.api_calls_made == 1
     db.set_team_member_hero(123456789, 1)
 
     assets = AssetManager(heroes_dir=tmp_path / "heroes", items_dir=tmp_path / "items")
     win = MainWindow(db=db, sync_service=service, asset_manager=assets)
 
-    # Проверяем все 4 вкладки (Обзор, Мета, Команда, Настройки)
+    # Проверяем все 5 вкладок (Обзор, Мета, Команда, Матчи, Настройки)
     assert win.overview_page.movers_table.rowCount() >= 1
     assert win.meta_page.table.rowCount() == 2
     assert win.meta_page.rendered_items_count == 2
     assert win.team_page._cards[2].steam_account_id == 123456789
     assert win.team_page.heroes_table.rowCount() == 2
+    assert win.matches_page.table.rowCount() == 1
 
     # Переключение вкладок и режимов не ломает UI
-    for idx in range(4):
+    for idx in range(5):
         win._switch_page(idx)
     idx_sd = win.mode_combo.findData("SINGLE_DRAFT")
     win.mode_combo.setCurrentIndex(idx_sd)
