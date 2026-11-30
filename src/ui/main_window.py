@@ -1,7 +1,7 @@
 from __future__ import annotations
 
-from PySide6.QtCore import QTimer
-from PySide6.QtGui import QCloseEvent, QKeySequence, QShortcut
+from PySide6.QtCore import QTimer, Qt
+from PySide6.QtGui import QCloseEvent, QIcon, QKeySequence, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QComboBox,
     QFrame,
@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from src.config import GAME_MODES, format_relative_time, get_auto_sync_on_startup
+from src.config import APP_ICON_ICO, APP_ICON_PNG, GAME_MODES, format_relative_time, get_auto_sync_on_startup
 from src.database.db import DatabaseManager
 from src.models.domain import SyncReport
 from src.services.asset_manager import AssetManager
@@ -48,6 +48,10 @@ class MainWindow(QMainWindow):
         self.setWindowTitle("Dota 2 Meta & Team Tracker")
         self.resize(1380, 840)
         self.setStyleSheet(DARK_STYLESHEET)
+        for icon_path in (APP_ICON_ICO, APP_ICON_PNG):
+            if icon_path.exists():
+                self.setWindowIcon(QIcon(str(icon_path)))
+                break
 
         self._build_ui()
         self._restore_saved_mode()
@@ -71,7 +75,19 @@ class MainWindow(QMainWindow):
         top_bar.setObjectName("TopBar")
         top_layout = QHBoxLayout(top_bar)
         top_layout.setContentsMargins(16, 10, 16, 10)
-        top_layout.setSpacing(12)
+        top_layout.setSpacing(10)
+
+        if APP_ICON_PNG.exists():
+            logo_lbl = QLabel()
+            logo_lbl.setFixedSize(28, 28)
+            pix = QPixmap(str(APP_ICON_PNG)).scaled(
+                28,
+                28,
+                Qt.AspectRatioMode.KeepAspectRatio,
+                Qt.TransformationMode.SmoothTransformation,
+            )
+            logo_lbl.setPixmap(pix)
+            top_layout.addWidget(logo_lbl)
 
         app_title = QLabel("DOTA 2 META TRACKER")
         app_title.setObjectName("AppTitle")

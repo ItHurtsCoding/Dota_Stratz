@@ -16,11 +16,13 @@ ENV_PATH = PROJECT_ROOT / ".env"
 # Загружаем переменные окружения из .env (если существует)
 load_dotenv(dotenv_path=ENV_PATH, override=False)
 
-# Локальное хранилище иконок героев, предметов и аватаров (в корне проекта E:\stratz\images)
+# Локальное хранилище иконок героев, предметов, аватаров и иконки приложения (E:\stratz\images)
 IMAGES_DIR = Path(os.getenv("IMAGES_DIR", str(PROJECT_ROOT / "images")))
 HERO_IMAGES_DIR = IMAGES_DIR / "heroes"
 ITEM_IMAGES_DIR = IMAGES_DIR / "items"
 AVATAR_IMAGES_DIR = IMAGES_DIR / "avatars"
+APP_ICON_ICO = IMAGES_DIR / "app_icon.ico"
+APP_ICON_PNG = IMAGES_DIR / "app_icon.png"
 
 STRATZ_GRAPHQL_URL = "https://api.stratz.com/graphql"
 STRATZ_USER_AGENT = "STRATZ_API"
