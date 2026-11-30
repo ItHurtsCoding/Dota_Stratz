@@ -398,6 +398,7 @@ class SyncService:
             persona_name = str(acc.get("name") or "")
             avatar_url = str(acc.get("avatar") or "")
             season_rank = acc.get("seasonRank")
+            is_anonymous = bool(acc.get("isAnonymous"))
 
             if avatar_url:
                 self.assets.download_avatar(sid, avatar_url)
@@ -430,6 +431,11 @@ class SyncService:
                         updated_at=now,
                     )
                 )
+
+            # Если у игрока закрыта история матчей в Dota 2 (isAnonymous), берем общую статистику профиля
+            if mode_matches == 0 and is_anonymous:
+                mode_matches = int(pdata.get("matchCount") or 0)
+                mode_wins = int(pdata.get("winCount") or 0)
 
             self.db.save_player_stats(
                 steam_account_id=sid,

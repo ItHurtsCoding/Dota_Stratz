@@ -186,6 +186,7 @@ class StratzClient:
               name
               avatar
               seasonRank
+              isAnonymous
             }}
             matchCount
             winCount
