@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import os
+import re
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 from dotenv import load_dotenv, set_key
 
@@ -14,10 +16,11 @@ ENV_PATH = PROJECT_ROOT / ".env"
 # Загружаем переменные окружения из .env (если существует)
 load_dotenv(dotenv_path=ENV_PATH, override=False)
 
-# Локальное хранилище иконок героев и предметов (по умолчанию D:\images)
-IMAGES_DIR = Path(os.getenv("IMAGES_DIR", r"D:\images"))
+# Локальное хранилище иконок героев, предметов и аватаров (в корне проекта E:\stratz\images)
+IMAGES_DIR = Path(os.getenv("IMAGES_DIR", str(PROJECT_ROOT / "images")))
 HERO_IMAGES_DIR = IMAGES_DIR / "heroes"
 ITEM_IMAGES_DIR = IMAGES_DIR / "items"
+AVATAR_IMAGES_DIR = IMAGES_DIR / "avatars"
 
 STRATZ_GRAPHQL_URL = "https://api.stratz.com/graphql"
 STRATZ_USER_AGENT = "STRATZ_API"
@@ -75,6 +78,18 @@ BRACKET_OPTIONS: tuple[tuple[str, str], ...] = (
     ("HERALD", "Herald"),
 )
 
+# Маппинг RankBracket -> RankBracketBasicEnum (требуется для heroStats.itemFullPurchase)
+BRACKET_TO_BASIC_BRACKET: dict[str, str] = {
+    "HERALD": "HERALD_GUARDIAN",
+    "GUARDIAN": "HERALD_GUARDIAN",
+    "CRUSADER": "CRUSADER_ARCHON",
+    "ARCHON": "CRUSADER_ARCHON",
+    "LEGEND": "LEGEND_ANCIENT",
+    "ANCIENT": "LEGEND_ANCIENT",
+    "DIVINE": "DIVINE_IMMORTAL",
+    "IMMORTAL": "DIVINE_IMMORTAL",
+}
+
 # Фильтр позиций (STRATZ MatchPlayerPositionType)
 POSITION_OPTIONS: tuple[tuple[str, str], ...] = (
     ("ALL", "Все позиции"),
@@ -109,7 +124,7 @@ MEDAL_TIERS: dict[int, str] = {
 
 
 def format_season_rank(season_rank: int | None) -> str:
-    """Конвертирует числовой ранг STRATZ (например 73 -> Divine III, 80 -> Immortal)."""
+    """Конвертирует числовой ранг STRATZ (например 73 -> Divine 3, 80 -> Immortal)."""
     if not season_rank or season_rank <= 0:
         return "Без ранга"
     tier = season_rank // 10
@@ -120,9 +135,59 @@ def format_season_rank(season_rank: int | None) -> str:
     return f"{tier_name} {star}" if star > 0 else tier_name
 
 
+def format_relative_time(utc_iso: str) -> str:
+    """Преобразует UTC-строку 'YYYY-MM-DD HH:MM:SS' в понятный локальный формат."""
+    if not utc_iso or utc_iso == "Никогда":
+        return "еще не обновлялось"
+    try:
+        dt_utc = datetime.strptime(utc_iso.strip(), "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc)
+    except ValueError:
+        return utc_iso
+    now_utc = datetime.now(timezone.utc)
+    diff_sec = max(0, int((now_utc - dt_utc).total_seconds()))
+    if diff_sec < 60:
+        return "только что"
+    if diff_sec < 3600:
+        return f"{diff_sec // 60} мин назад"
+    if diff_sec < 86400:
+        hours = diff_sec // 3600
+        return f"{hours} ч назад"
+    local_dt = dt_utc.astimezone()
+    return local_dt.strftime("%d.%m в %H:%M")
+
+
+def compute_meta_tier(win_rate: float, pick_rate: float, delta: float) -> str:
+    """Вычисляет тир героя (S / A / B / C / D) по винрейту, популярности и тренду."""
+    score = (win_rate - 50.0) * 2.0 + min(pick_rate, 20.0) * 0.14 + max(-2.0, min(delta, 2.5)) * 0.6
+    if win_rate >= 53.0 or score >= 6.8:
+        return "S"
+    if win_rate >= 51.2 or score >= 3.2:
+        return "A"
+    if win_rate >= 49.0 or score >= -1.0:
+        return "B"
+    if win_rate >= 46.8 or score >= -5.0:
+        return "C"
+    return "D"
+
+
 def normalize_steam_id32(raw_value: str | int) -> int:
-    """Принимает SteamID32 (Friend ID) или SteamID64 и возвращает SteamID32."""
-    val = int(str(raw_value).strip())
+    """
+    Принимает SteamID32 (Friend ID), SteamID64 или ссылку STRATZ/Dotabuff/OpenDota/Steam
+    и возвращает 32-битный Steam Account ID.
+    """
+    text = str(raw_value).strip()
+    if not text:
+        raise ValueError("Пустой Steam Account ID")
+
+    # Поддержка ссылок вида https://stratz.com/players/884797802 или .../profiles/7656119...
+    url_match = re.search(r"(?:players|profiles)/(\d+)", text)
+    if url_match:
+        text = url_match.group(1)
+
+    if not text.isdigit():
+        raise ValueError(f"Некорректный Steam Account ID: {raw_value}")
+
+    val = int(text)
     steam64_base = 76561197960265728
     if val >= steam64_base:
         val -= steam64_base

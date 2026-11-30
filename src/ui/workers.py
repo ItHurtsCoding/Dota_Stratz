@@ -61,7 +61,7 @@ class SyncWorker(QThread):
                 report = SyncReport(
                     ok=True,
                     message=(
-                        f"Иконки обновлены (D:\\images): герои +{s.heroes_downloaded} "
+                        f"Иконки обновлены (images/): герои +{s.heroes_downloaded} "
                         f"(всего {s.heroes_downloaded + s.heroes_existing}), "
                         f"предметы +{s.items_downloaded} "
                         f"(всего {s.items_downloaded + s.items_existing})."

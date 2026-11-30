@@ -78,6 +78,9 @@ class TeamMember:
     custom_name: str
     role_note: str = ""
     created_at: str = ""
+    slot: int = 0
+    selected_hero_id: int = 0
+    avatar_url: str = ""
 
 
 @dataclass
@@ -94,6 +97,14 @@ class PlayerModeSummary:
     top_hero_name: str = "—"
     updated_at: str = ""
     top_hero_internal_name: str = ""
+    slot: int = 0
+    selected_hero_id: int = 0
+    selected_hero_name: str = ""
+    selected_hero_internal_name: str = ""
+    selected_hero_wr: float | None = None
+    selected_hero_matches: int = 0
+    selected_hero_meta_wr: float | None = None
+    avatar_url: str = ""
 
     @property
     def display_name(self) -> str:
@@ -114,6 +125,7 @@ class PlayerHeroStat:
     imp: float = 0.0
     updated_at: str = ""
     hero_internal_name: str = ""
+    meta_win_rate: float | None = None
 
 
 @dataclass

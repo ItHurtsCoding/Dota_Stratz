@@ -113,7 +113,10 @@ class DatabaseManager:
                     steam_account_id INTEGER PRIMARY KEY,
                     custom_name TEXT NOT NULL,
                     role_note TEXT NOT NULL DEFAULT '',
-                    created_at TEXT NOT NULL
+                    created_at TEXT NOT NULL,
+                    slot INTEGER NOT NULL DEFAULT 0,
+                    selected_hero_id INTEGER NOT NULL DEFAULT 0,
+                    avatar_url TEXT NOT NULL DEFAULT ''
                 );
 
                 CREATE TABLE IF NOT EXISTS player_mode_stats (
@@ -166,6 +169,21 @@ class DatabaseManager:
                 );
                 """
             )
+            # Безопасная миграция существующей БД для слотов команды и выбранного героя
+            cols = {
+                row["name"]
+                for row in conn.execute("PRAGMA table_info(team_members)").fetchall()
+            }
+            if "slot" not in cols:
+                conn.execute("ALTER TABLE team_members ADD COLUMN slot INTEGER NOT NULL DEFAULT 0")
+            if "selected_hero_id" not in cols:
+                conn.execute(
+                    "ALTER TABLE team_members ADD COLUMN selected_hero_id INTEGER NOT NULL DEFAULT 0"
+                )
+            if "avatar_url" not in cols:
+                conn.execute(
+                    "ALTER TABLE team_members ADD COLUMN avatar_url TEXT NOT NULL DEFAULT ''"
+                )
 
     # ------------------------------------------------------------------
     # App metadata
@@ -567,23 +585,129 @@ class DatabaseManager:
             row = conn.execute("SELECT COUNT(*) AS cnt FROM meta_hero_stats").fetchone()
         return int(row["cnt"]) if row else 0
 
+    def get_meta_movers(
+        self,
+        game_mode: str,
+        bracket_id: str = "ALL",
+        position_id: str = "ALL",
+        limit: int = 6,
+    ) -> list[MetaHeroRow]:
+        """Топ растущих героев по тренду WR за последние 3 дня."""
+        query = """
+            SELECT
+                m.hero_id,
+                COALESCE(NULLIF(h.display_name, ''), NULLIF(h.ru_name, ''), 'Hero #' || m.hero_id) AS hero_name,
+                COALESCE(h.name, '') AS hero_internal_name,
+                COALESCE(h.primary_attr, '') AS primary_attr,
+                COALESCE(h.is_new, 0) AS is_new,
+                m.game_mode,
+                m.bracket_id,
+                m.position_id,
+                m.match_count,
+                m.win_count,
+                m.win_rate,
+                m.pick_rate,
+                m.win_rate_delta,
+                m.updated_at
+            FROM meta_hero_stats m
+            LEFT JOIN heroes h ON h.hero_id = m.hero_id
+            WHERE m.game_mode = ? AND m.bracket_id = ? AND m.position_id = ?
+              AND m.match_count >= 500
+            ORDER BY m.win_rate_delta DESC, m.win_rate DESC
+            LIMIT ?
+        """
+        with self.connect() as conn:
+            rows = conn.execute(query, (game_mode, bracket_id, position_id, int(limit))).fetchall()
+            if not rows:
+                rows = conn.execute(
+                    query.replace("AND m.match_count >= 500", ""),
+                    (game_mode, bracket_id, position_id, int(limit)),
+                ).fetchall()
+
+        return [
+            MetaHeroRow(
+                hero_id=row["hero_id"],
+                hero_name=row["hero_name"],
+                primary_attr=row["primary_attr"],
+                is_new=bool(row["is_new"]),
+                game_mode=row["game_mode"],
+                bracket_id=row["bracket_id"],
+                position_id=row["position_id"],
+                match_count=row["match_count"],
+                win_count=row["win_count"],
+                win_rate=float(row["win_rate"]),
+                pick_rate=float(row["pick_rate"]),
+                win_rate_delta=float(row["win_rate_delta"]),
+                updated_at=row["updated_at"],
+                hero_internal_name=row["hero_internal_name"],
+            )
+            for row in rows
+        ]
+
     # ------------------------------------------------------------------
     # Team Members & Stats
     # ------------------------------------------------------------------
     def add_or_update_team_member(
-        self, steam_account_id: int, custom_name: str, role_note: str = ""
+        self,
+        steam_account_id: int,
+        custom_name: str,
+        role_note: str = "",
+        slot: int = 0,
     ) -> None:
         now = utc_now_iso()
         with self.connect() as conn:
+            existing = conn.execute(
+                "SELECT slot FROM team_members WHERE steam_account_id = ?",
+                (steam_account_id,),
+            ).fetchone()
+
+            target_slot = int(slot)
+            if target_slot < 1 or target_slot > 5:
+                if existing and 1 <= int(existing["slot"]) <= 5:
+                    target_slot = int(existing["slot"])
+                else:
+                    used_slots = {
+                        int(r["slot"])
+                        for r in conn.execute("SELECT slot FROM team_members WHERE slot BETWEEN 1 AND 5").fetchall()
+                    }
+                    target_slot = next((s for s in range(1, 6) if s not in used_slots), 0)
+
+            if 1 <= target_slot <= 5:
+                # Освобождаем слот, если он был занят другим игроком
+                conn.execute(
+                    "UPDATE team_members SET slot = 0 WHERE slot = ? AND steam_account_id != ?",
+                    (target_slot, steam_account_id),
+                )
+
             conn.execute(
                 """
-                INSERT INTO team_members (steam_account_id, custom_name, role_note, created_at)
-                VALUES (?, ?, ?, ?)
+                INSERT INTO team_members (steam_account_id, custom_name, role_note, created_at, slot)
+                VALUES (?, ?, ?, ?, ?)
                 ON CONFLICT(steam_account_id) DO UPDATE SET
                     custom_name = excluded.custom_name,
-                    role_note = excluded.role_note
+                    role_note = excluded.role_note,
+                    slot = excluded.slot
                 """,
-                (steam_account_id, custom_name.strip(), role_note.strip(), now),
+                (steam_account_id, custom_name.strip(), role_note.strip(), now, target_slot),
+            )
+
+    def set_team_member_hero(self, steam_account_id: int, hero_id: int) -> None:
+        with self.connect() as conn:
+            conn.execute(
+                "UPDATE team_members SET selected_hero_id = ? WHERE steam_account_id = ?",
+                (int(hero_id), int(steam_account_id)),
+            )
+
+    def set_team_member_slot(self, steam_account_id: int, slot: int) -> None:
+        with self.connect() as conn:
+            if 1 <= slot <= 5:
+                conn.execute(
+                    "UPDATE team_members SET slot = 0 WHERE slot = ? AND steam_account_id != ?",
+                    (int(slot), int(steam_account_id)),
+                )
+            conn.execute(
+                "UPDATE team_members SET slot = ? WHERE steam_account_id = ?",
+                (int(slot), int(steam_account_id)),
             )
 
     def remove_team_member(self, steam_account_id: int) -> None:
@@ -596,7 +720,7 @@ class DatabaseManager:
     def get_team_members(self) -> list[TeamMember]:
         with self.connect() as conn:
             rows = conn.execute(
-                "SELECT * FROM team_members ORDER BY created_at ASC"
+                "SELECT * FROM team_members ORDER BY CASE WHEN slot BETWEEN 1 AND 5 THEN slot ELSE 99 END ASC, created_at ASC"
             ).fetchall()
         return [
             TeamMember(
@@ -604,6 +728,9 @@ class DatabaseManager:
                 custom_name=row["custom_name"],
                 role_note=row["role_note"],
                 created_at=row["created_at"],
+                slot=int(row["slot"] or 0),
+                selected_hero_id=int(row["selected_hero_id"] or 0),
+                avatar_url=str(row["avatar_url"] or ""),
             )
             for row in rows
         ]
@@ -617,10 +744,16 @@ class DatabaseManager:
         match_count: int,
         win_count: int,
         hero_stats: list[PlayerHeroStat],
+        avatar_url: str = "",
     ) -> None:
         now = utc_now_iso()
         win_rate = round((win_count / match_count) * 100.0, 2) if match_count > 0 else 0.0
         with self.connect() as conn:
+            if avatar_url:
+                conn.execute(
+                    "UPDATE team_members SET avatar_url = ? WHERE steam_account_id = ?",
+                    (avatar_url, steam_account_id),
+                )
             conn.execute(
                 """
                 INSERT INTO player_mode_stats (
@@ -685,6 +818,14 @@ class DatabaseManager:
                     tm.steam_account_id,
                     tm.custom_name,
                     tm.role_note,
+                    COALESCE(tm.slot, 0) AS slot,
+                    COALESCE(tm.selected_hero_id, 0) AS selected_hero_id,
+                    COALESCE(tm.avatar_url, '') AS avatar_url,
+                    COALESCE(sh.display_name, sh.ru_name, '') AS selected_hero_name,
+                    COALESCE(sh.name, '') AS selected_hero_internal_name,
+                    sphs.win_rate AS selected_hero_wr,
+                    COALESCE(sphs.match_count, 0) AS selected_hero_matches,
+                    COALESCE(sm_cur.win_rate, sm_def.win_rate) AS selected_hero_meta_wr,
                     COALESCE(pms.persona_name, '') AS persona_name,
                     pms.season_rank,
                     COALESCE(pms.match_count, 0) AS match_count,
@@ -713,9 +854,24 @@ class DatabaseManager:
                 LEFT JOIN player_mode_stats pms
                     ON pms.steam_account_id = tm.steam_account_id
                    AND pms.game_mode = ?
-                ORDER BY COALESCE(pms.win_rate, 0.0) DESC, tm.created_at ASC
+                LEFT JOIN heroes sh ON sh.hero_id = tm.selected_hero_id
+                LEFT JOIN player_hero_stats sphs
+                    ON sphs.steam_account_id = tm.steam_account_id
+                   AND sphs.game_mode = ?
+                   AND sphs.hero_id = tm.selected_hero_id
+                LEFT JOIN meta_hero_stats sm_cur
+                    ON sm_cur.hero_id = tm.selected_hero_id
+                   AND sm_cur.game_mode = ?
+                   AND sm_cur.bracket_id = 'ALL'
+                   AND sm_cur.position_id = 'ALL'
+                LEFT JOIN meta_hero_stats sm_def
+                    ON sm_def.hero_id = tm.selected_hero_id
+                   AND sm_def.game_mode = 'ALL_PICK_RANKED'
+                   AND sm_def.bracket_id = 'ALL'
+                   AND sm_def.position_id = 'ALL'
+                ORDER BY CASE WHEN tm.slot BETWEEN 1 AND 5 THEN tm.slot ELSE 99 END ASC, tm.created_at ASC
                 """,
-                (game_mode, game_mode, game_mode),
+                (game_mode, game_mode, game_mode, game_mode, game_mode),
             ).fetchall()
 
         return [
@@ -732,12 +888,20 @@ class DatabaseManager:
                 top_hero_name=row["top_hero_name"] or "—",
                 updated_at=row["updated_at"],
                 top_hero_internal_name=row["top_hero_internal_name"] or "",
+                slot=int(row["slot"] or 0),
+                selected_hero_id=int(row["selected_hero_id"] or 0),
+                selected_hero_name=row["selected_hero_name"] or "",
+                selected_hero_internal_name=row["selected_hero_internal_name"] or "",
+                selected_hero_wr=float(row["selected_hero_wr"]) if row["selected_hero_wr"] is not None else None,
+                selected_hero_matches=int(row["selected_hero_matches"] or 0),
+                selected_hero_meta_wr=float(row["selected_hero_meta_wr"]) if row["selected_hero_meta_wr"] is not None else None,
+                avatar_url=str(row["avatar_url"] or ""),
             )
             for row in rows
         ]
 
     def get_player_hero_stats(
-        self, steam_account_id: int, game_mode: str, limit: int = 30
+        self, steam_account_id: int, game_mode: str, limit: int = 120
     ) -> list[PlayerHeroStat]:
         with self.connect() as conn:
             rows = conn.execute(
@@ -752,14 +916,25 @@ class DatabaseManager:
                     phs.win_count,
                     phs.win_rate,
                     phs.imp,
-                    phs.updated_at
+                    phs.updated_at,
+                    COALESCE(m_cur.win_rate, m_def.win_rate) AS meta_win_rate
                 FROM player_hero_stats phs
                 LEFT JOIN heroes h ON h.hero_id = phs.hero_id
+                LEFT JOIN meta_hero_stats m_cur
+                    ON m_cur.hero_id = phs.hero_id
+                   AND m_cur.game_mode = ?
+                   AND m_cur.bracket_id = 'ALL'
+                   AND m_cur.position_id = 'ALL'
+                LEFT JOIN meta_hero_stats m_def
+                    ON m_def.hero_id = phs.hero_id
+                   AND m_def.game_mode = 'ALL_PICK_RANKED'
+                   AND m_def.bracket_id = 'ALL'
+                   AND m_def.position_id = 'ALL'
                 WHERE phs.steam_account_id = ? AND phs.game_mode = ?
                 ORDER BY phs.match_count DESC, phs.win_rate DESC
                 LIMIT ?
                 """,
-                (steam_account_id, game_mode, limit),
+                (game_mode, steam_account_id, game_mode, limit),
             ).fetchall()
 
         return [
@@ -774,6 +949,7 @@ class DatabaseManager:
                 imp=float(row["imp"]),
                 updated_at=row["updated_at"],
                 hero_internal_name=row["hero_internal_name"],
+                meta_win_rate=float(row["meta_win_rate"]) if row["meta_win_rate"] is not None else None,
             )
             for row in rows
         ]
@@ -847,17 +1023,20 @@ class DatabaseManager:
                 """
             ).fetchone()["total"]
 
-            err_row = conn.execute(
+            latest_row = conn.execute(
                 """
                 SELECT error_message, created_at
                 FROM api_usage_log
-                WHERE error_message != ''
                 ORDER BY id DESC
                 LIMIT 1
                 """
             ).fetchone()
 
-        last_err = f"[{err_row['created_at']}] {err_row['error_message']}" if err_row else ""
+        last_err = (
+            f"[{latest_row['created_at']}] {latest_row['error_message']}"
+            if latest_row and latest_row["error_message"]
+            else ""
+        )
         return ApiUsageSummary(
             stratz_last_hour=int(stratz_hour),
             stratz_today=int(stratz_day),

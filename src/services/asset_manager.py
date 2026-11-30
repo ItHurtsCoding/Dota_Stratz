@@ -7,7 +7,13 @@ from typing import Iterable
 
 import requests
 
-from src.config import HERO_ICON_URLS, HERO_IMAGES_DIR, ITEM_ICON_URLS, ITEM_IMAGES_DIR
+from src.config import (
+    AVATAR_IMAGES_DIR,
+    HERO_ICON_URLS,
+    HERO_IMAGES_DIR,
+    ITEM_ICON_URLS,
+    ITEM_IMAGES_DIR,
+)
 from src.models.domain import Hero, Item
 
 
@@ -49,13 +55,58 @@ class AssetManager:
         self,
         heroes_dir: Path | str = HERO_IMAGES_DIR,
         items_dir: Path | str = ITEM_IMAGES_DIR,
+        avatars_dir: Path | str = AVATAR_IMAGES_DIR,
         timeout: float = 10.0,
     ) -> None:
         self.heroes_dir = Path(heroes_dir)
         self.items_dir = Path(items_dir)
+        self.avatars_dir = Path(avatars_dir)
         self.timeout = timeout
         self.heroes_dir.mkdir(parents=True, exist_ok=True)
         self.items_dir.mkdir(parents=True, exist_ok=True)
+        self.avatars_dir.mkdir(parents=True, exist_ok=True)
+
+    def get_avatar_path(self, steam_account_id: int) -> Path | None:
+        if not steam_account_id:
+            return None
+        for ext in ("jpg", "png", "webp"):
+            p = self.avatars_dir / f"{int(steam_account_id)}.{ext}"
+            if p.exists() and p.stat().st_size > 200:
+                return p
+        return None
+
+    def download_avatar(self, steam_account_id: int, avatar_url: str, force: bool = False) -> Path | None:
+        """Скачивает аватарку игрока из Steam CDN в E:\\stratz\\images\\avatars (0 квот STRATZ)."""
+        if not steam_account_id or not avatar_url:
+            return None
+        existing = self.get_avatar_path(steam_account_id)
+        if existing and not force:
+            return existing
+
+        urls = [avatar_url.strip()]
+        if "avatars.steamstatic.com" in avatar_url:
+            urls.append(avatar_url.replace("avatars.steamstatic.com", "avatars.fastly.steamstatic.com"))
+
+        headers = {"User-Agent": "Dota2MetaTracker/1.0"}
+        for u in urls:
+            try:
+                resp = requests.get(u, headers=headers, timeout=self.timeout)
+                if resp.status_code == 200 and len(resp.content) > 200:
+                    head = resp.content[:12]
+                    if head.startswith(b"\x89PNG"):
+                        ext = "png"
+                    elif head.startswith(b"\xff\xd8\xff"):
+                        ext = "jpg"
+                    elif b"WEBP" in head:
+                        ext = "webp"
+                    else:
+                        continue
+                    target = self.avatars_dir / f"{int(steam_account_id)}.{ext}"
+                    target.write_bytes(resp.content)
+                    return target
+            except Exception:
+                continue
+        return existing
 
     def get_hero_icon_path(self, internal_name: str) -> Path | None:
         slug = hero_slug(internal_name)

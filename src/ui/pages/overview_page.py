@@ -10,8 +10,6 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QHeaderView,
     QLabel,
-    QLineEdit,
-    QMessageBox,
     QPushButton,
     QTableWidget,
     QTableWidgetItem,
@@ -19,48 +17,17 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from src.config import (
-    DB_PATH,
-    GAME_MODES_BY_CODE,
-    IMAGES_DIR,
-    STRATZ_LIMIT_PER_DAY,
-    STRATZ_LIMIT_PER_HOUR,
-    get_stratz_token,
-    save_stratz_token,
-)
+from src.config import GAME_MODES_BY_CODE, compute_meta_tier, format_season_rank
 from src.database.db import DatabaseManager
 from src.ui.icon_cache import HERO_ICON_SIZE, IconCache
-
-
-class StatCard(QFrame):
-    def __init__(self, title: str, value: str = "—", subtitle: str = "") -> None:
-        super().__init__()
-        self.setObjectName("Card")
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(14, 12, 14, 12)
-        layout.setSpacing(4)
-
-        self.title_lbl = QLabel(title)
-        self.title_lbl.setObjectName("CardTitle")
-        self.value_lbl = QLabel(value)
-        self.value_lbl.setObjectName("CardValue")
-        self.sub_lbl = QLabel(subtitle)
-        self.sub_lbl.setObjectName("MutedLabel")
-
-        layout.addWidget(self.title_lbl)
-        layout.addWidget(self.value_lbl)
-        layout.addWidget(self.sub_lbl)
-
-    def set_data(self, value: str, subtitle: str = "") -> None:
-        self.value_lbl.setText(value)
-        self.sub_lbl.setText(subtitle)
+from src.ui.widgets import StatCard, TierBadgeDelegate, WinRateBarDelegate
 
 
 class OverviewPage(QWidget):
-    """Вкладка 1: Основная информация, новые герои, топ-5 меты, расход токенов, иконки и API ключ."""
+    """Вкладка 1 (Вариант A): Чистый дашборд — Патч, Главные имбы дня, Новые герои и Форма команды."""
 
-    token_saved = Signal()
-    request_download_assets = Signal()
+    open_meta_requested = Signal()
+    open_team_requested = Signal()
 
     def __init__(self, db: DatabaseManager, icons: IconCache) -> None:
         super().__init__()
@@ -73,234 +40,286 @@ class OverviewPage(QWidget):
         root.setContentsMargins(18, 16, 18, 16)
         root.setSpacing(14)
 
-        header = QLabel("Основная информация и состояние системы")
-        header.setObjectName("SectionTitle")
-        root.addWidget(header)
-
         # KPI карточки
         cards_row = QGridLayout()
         cards_row.setSpacing(12)
 
-        self.patch_card = StatCard("Текущий патч Dota 2")
-        self.heroes_card = StatCard("Герои и иконки")
-        self.team_card = StatCard("Состав команды")
-        self.quota_card = StatCard("Квота STRATZ API")
+        self.patch_card = StatCard("Актуальный патч")
+        self.leader_card = StatCard("Лидер меты (#1 WR)")
+        self.mover_card = StatCard("Быстрее всех растет (3д)")
+        self.team_card = StatCard("Форма команды")
 
         cards_row.addWidget(self.patch_card, 0, 0)
-        cards_row.addWidget(self.heroes_card, 0, 1)
-        cards_row.addWidget(self.team_card, 0, 2)
-        cards_row.addWidget(self.quota_card, 0, 3)
+        cards_row.addWidget(self.leader_card, 0, 1)
+        cards_row.addWidget(self.mover_card, 0, 2)
+        cards_row.addWidget(self.team_card, 0, 3)
         root.addLayout(cards_row)
 
-        # Средний ряд: Новые герои + Топ-5 меты
+        # Средний ряд: Имбы дня (+WR%) и Новые герои патча
         mid_row = QHBoxLayout()
         mid_row.setSpacing(12)
 
-        # Левый блок — Новые герои
+        # Левый блок — Главные имбы дня (рост за 3 дня)
+        movers_box = QFrame()
+        movers_box.setObjectName("Card")
+        movers_layout = QVBoxLayout(movers_box)
+        movers_layout.setContentsMargins(14, 12, 14, 12)
+        movers_layout.setSpacing(8)
+
+        m_hdr = QHBoxLayout()
+        self.movers_title = QLabel("Главные имбы дня (рост WR за 3д)")
+        self.movers_title.setObjectName("SectionTitle")
+        to_meta_btn = QPushButton("Вся мета →")
+        to_meta_btn.setObjectName("GhostButton")
+        to_meta_btn.clicked.connect(self.open_meta_requested.emit)
+        m_hdr.addWidget(self.movers_title)
+        m_hdr.addStretch(1)
+        m_hdr.addWidget(to_meta_btn)
+        movers_layout.addLayout(m_hdr)
+
+        self.movers_table = QTableWidget(0, 5)
+        self.movers_table.setHorizontalHeaderLabels(["Тир", "Герой", "Матчи", "WR %", "Рост 3д"])
+        self.movers_table.setIconSize(HERO_ICON_SIZE)
+        self.movers_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        self.movers_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self.movers_table.setAlternatingRowColors(True)
+        self.movers_table.setWordWrap(False)
+        self.movers_table.verticalHeader().setVisible(False)
+        self.movers_table.verticalHeader().setDefaultSectionSize(40)
+        self.movers_table.setItemDelegateForColumn(0, TierBadgeDelegate(self.movers_table))
+        self.movers_table.setItemDelegateForColumn(3, WinRateBarDelegate(self.movers_table))
+
+        mh = self.movers_table.horizontalHeader()
+        mh.setSectionResizeMode(0, QHeaderView.ResizeMode.Fixed)
+        self.movers_table.setColumnWidth(0, 46)
+        mh.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        mh.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
+        mh.setSectionResizeMode(3, QHeaderView.ResizeMode.Fixed)
+        self.movers_table.setColumnWidth(3, 96)
+        mh.setSectionResizeMode(4, QHeaderView.ResizeMode.ResizeToContents)
+        movers_layout.addWidget(self.movers_table)
+
+        # Правый блок — Новые герои патча с их актуальным WR%
         new_box = QFrame()
         new_box.setObjectName("Card")
         new_layout = QVBoxLayout(new_box)
         new_layout.setContentsMargins(14, 12, 14, 12)
         new_layout.setSpacing(8)
-        new_title = QLabel("Последние добавленные герои (Valve Datafeed)")
+
+        new_title = QLabel("Новые герои патча и их статистика")
         new_title.setObjectName("SectionTitle")
         new_layout.addWidget(new_title)
 
-        self.new_heroes_table = QTableWidget(0, 3)
-        self.new_heroes_table.setHorizontalHeaderLabels(["ID", "Герой", "Атрибут"])
+        self.new_heroes_table = QTableWidget(0, 4)
+        self.new_heroes_table.setHorizontalHeaderLabels(["Герой", "Атрибут", "Матчи", "Мета WR %"])
         self.new_heroes_table.setIconSize(HERO_ICON_SIZE)
         self.new_heroes_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self.new_heroes_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         self.new_heroes_table.setAlternatingRowColors(True)
         self.new_heroes_table.setWordWrap(False)
         self.new_heroes_table.verticalHeader().setVisible(False)
-        self.new_heroes_table.verticalHeader().setDefaultSectionSize(38)
-        nh_hdr = self.new_heroes_table.horizontalHeader()
-        nh_hdr.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
-        nh_hdr.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
-        nh_hdr.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
+        self.new_heroes_table.verticalHeader().setDefaultSectionSize(40)
+        self.new_heroes_table.setItemDelegateForColumn(3, WinRateBarDelegate(self.new_heroes_table))
+
+        nh = self.new_heroes_table.horizontalHeader()
+        nh.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        nh.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+        nh.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
+        nh.setSectionResizeMode(3, QHeaderView.ResizeMode.Fixed)
+        self.new_heroes_table.setColumnWidth(3, 100)
         new_layout.addWidget(self.new_heroes_table)
 
-        # Правый блок — Топ-5 меты текущего режима
-        top_box = QFrame()
-        top_box.setObjectName("Card")
-        top_layout = QVBoxLayout(top_box)
-        top_layout.setContentsMargins(14, 12, 14, 12)
-        top_layout.setSpacing(8)
-        self.top_meta_title = QLabel("Топ-5 метовых героев")
-        self.top_meta_title.setObjectName("SectionTitle")
-        top_layout.addWidget(self.top_meta_title)
-
-        self.top_meta_table = QTableWidget(0, 4)
-        self.top_meta_table.setHorizontalHeaderLabels(["Герой", "Матчи (7д)", "Винрейт %", "Тренд 3д"])
-        self.top_meta_table.setIconSize(HERO_ICON_SIZE)
-        self.top_meta_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
-        self.top_meta_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
-        self.top_meta_table.setAlternatingRowColors(True)
-        self.top_meta_table.setWordWrap(False)
-        self.top_meta_table.verticalHeader().setVisible(False)
-        self.top_meta_table.verticalHeader().setDefaultSectionSize(38)
-        tm_hdr = self.top_meta_table.horizontalHeader()
-        tm_hdr.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
-        tm_hdr.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
-        tm_hdr.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
-        tm_hdr.setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
-        top_layout.addWidget(self.top_meta_table)
-
+        mid_row.addWidget(movers_box, 12)
         mid_row.addWidget(new_box, 10)
-        mid_row.addWidget(top_box, 13)
         root.addLayout(mid_row, 1)
 
-        # Нижний блок: Настройка STRATZ API ключа + Инфо о БД и иконках
-        bottom_box = QFrame()
-        bottom_box.setObjectName("Card")
-        bottom_layout = QVBoxLayout(bottom_box)
-        bottom_layout.setContentsMargins(14, 12, 14, 12)
-        bottom_layout.setSpacing(8)
+        # Нижний блок — Краткая сводка команды
+        team_box = QFrame()
+        team_box.setObjectName("Card")
+        team_layout = QVBoxLayout(team_box)
+        team_layout.setContentsMargins(14, 12, 14, 12)
+        team_layout.setSpacing(8)
 
-        token_title = QLabel("STRATZ API ключ, локальные иконки и состояние базы данных")
-        token_title.setObjectName("SectionTitle")
-        bottom_layout.addWidget(token_title)
+        t_hdr = QHBoxLayout()
+        self.team_box_title = QLabel("Состав вашей команды")
+        self.team_box_title.setObjectName("SectionTitle")
+        to_team_btn = QPushButton("Открыть профили и драфт →")
+        to_team_btn.setObjectName("GhostButton")
+        to_team_btn.clicked.connect(self.open_team_requested.emit)
+        t_hdr.addWidget(self.team_box_title)
+        t_hdr.addStretch(1)
+        t_hdr.addWidget(to_team_btn)
+        team_layout.addLayout(t_hdr)
 
-        token_row = QHBoxLayout()
-        token_row.setSpacing(8)
-        self.token_input = QLineEdit()
-        self.token_input.setEchoMode(QLineEdit.EchoMode.Password)
-        self.token_input.setPlaceholderText("Вставьте STRATZ_API_TOKEN (JWT с https://stratz.com/api)...")
-        self.token_input.setText(get_stratz_token())
+        self.team_strip_layout = QHBoxLayout()
+        self.team_strip_layout.setSpacing(10)
+        team_layout.addLayout(self.team_strip_layout)
 
-        self.toggle_btn = QPushButton("Показать")
-        self.toggle_btn.clicked.connect(self._toggle_token_visibility)
+        root.addWidget(team_box)
 
-        self.save_token_btn = QPushButton("Сохранить ключ")
-        self.save_token_btn.setObjectName("PrimaryButton")
-        self.save_token_btn.clicked.connect(self._save_token)
-
-        self.download_icons_btn = QPushButton("Докачать иконки (0 квот)")
-        self.download_icons_btn.clicked.connect(self.request_download_assets.emit)
-
-        token_row.addWidget(self.token_input, 1)
-        token_row.addWidget(self.toggle_btn)
-        token_row.addWidget(self.save_token_btn)
-        token_row.addWidget(self.download_icons_btn)
-        bottom_layout.addLayout(token_row)
-
-        self.db_info_lbl = QLabel("")
-        self.db_info_lbl.setObjectName("MutedLabel")
-        self.db_info_lbl.setWordWrap(True)
-        bottom_layout.addWidget(self.db_info_lbl)
-
-        root.addWidget(bottom_box)
-
-    def _toggle_token_visibility(self) -> None:
-        if self.token_input.echoMode() == QLineEdit.EchoMode.Password:
-            self.token_input.setEchoMode(QLineEdit.EchoMode.Normal)
-            self.toggle_btn.setText("Скрыть")
-        else:
-            self.token_input.setEchoMode(QLineEdit.EchoMode.Password)
-            self.toggle_btn.setText("Показать")
-
-    def _save_token(self) -> None:
-        token = self.token_input.text().strip()
-        save_stratz_token(token)
-        QMessageBox.information(
-            self,
-            "Ключ сохранен",
-            "STRATZ_API_TOKEN сохранен в файл .env. Нажмите «Обновить данные», чтобы загрузить статистику.",
-        )
-        self.token_saved.emit()
+    def _clear_team_strip(self) -> None:
+        while self.team_strip_layout.count():
+            item = self.team_strip_layout.takeAt(0)
+            w = item.widget()
+            if w is not None:
+                w.deleteLater()
 
     def refresh_from_db(self, game_mode: str) -> None:
+        mode_label = GAME_MODES_BY_CODE[game_mode].label if game_mode in GAME_MODES_BY_CODE else game_mode
+
         # 1. Патч
         patch = self.db.get_latest_patch()
         if patch:
             dt_str = (
-                datetime.fromtimestamp(patch.release_timestamp, tz=timezone.utc).strftime("%Y-%m-%d")
+                datetime.fromtimestamp(patch.release_timestamp, tz=timezone.utc).strftime("%d.%m.%Y")
                 if patch.release_timestamp
                 else "дата неизвестна"
             )
-            self.patch_card.set_data(patch.version, f"Выход: {dt_str}")
+            self.patch_card.set_data(patch.version, f"Выход: {dt_str} · героев: {len(self.db.get_heroes())}")
         else:
             self.patch_card.set_data("Нет данных", "Нажмите «Обновить»")
 
-        # 2. Герои и локальные иконки
-        heroes = self.db.get_heroes()
-        h_icons, i_icons = self.icons.assets.count_cached_icons()
-        self.heroes_card.set_data(
-            f"{len(heroes)} героев",
-            f"Иконки D:\\images: {h_icons} гер. / {i_icons} предм.",
-        )
+        # 2. Лидер меты (#1 WR) и Растущие герои (movers)
+        all_meta = self.db.get_meta_stats(game_mode=game_mode, bracket_id="ALL", position_id="ALL")
+        meta_by_id = {m.hero_id: m for m in all_meta}
+        if not meta_by_id and game_mode != "ALL_PICK_RANKED":
+            # Фоллбэк для отображения меты новых героев в редких режимах
+            fallback_meta = self.db.get_meta_stats("ALL_PICK_RANKED", "ALL", "ALL")
+            meta_by_id = {m.hero_id: m for m in fallback_meta}
 
-        # 3. Команда
-        members = self.db.get_team_members()
-        self.team_card.set_data(f"{len(members)} игр.", "Управляйте на вкладке «Моя команда»")
-
-        # 4. Расход токенов (реальные заголовки STRATZ + наш счетчик)
-        usage = self.db.get_api_usage_summary()
-        rem_h = self.db.get_meta("stratz_x-ratelimit-remaining-hour")
-        lim_h = self.db.get_meta("stratz_x-ratelimit-limit-hour") or str(STRATZ_LIMIT_PER_HOUR)
-        rem_d = self.db.get_meta("stratz_x-ratelimit-remaining-day")
-        lim_d = self.db.get_meta("stratz_x-ratelimit-limit-day") or str(STRATZ_LIMIT_PER_DAY)
-        if rem_h and rem_d:
-            self.quota_card.set_data(
-                f"Ост: {rem_h} / {lim_h} ч",
-                f"Ост. день: {rem_d}/{lim_d} | Наших: {usage.stratz_today}",
+        if all_meta:
+            top1 = all_meta[0]
+            self.leader_card.set_data(
+                top1.hero_name,
+                f"WR {top1.win_rate:.2f}% · {top1.match_count:,} игр ({mode_label})".replace(",", " "),
+                value_color="#56e37a",
             )
         else:
-            self.quota_card.set_data(
-                f"{usage.stratz_last_hour} / {STRATZ_LIMIT_PER_HOUR} ч",
-                f"Сегодня: {usage.stratz_today}/{STRATZ_LIMIT_PER_DAY} | Valve: {usage.valve_today}",
+            self.leader_card.set_data("Нет данных", f"Срез для {mode_label} пуст")
+
+        movers = self.db.get_meta_movers(game_mode=game_mode, limit=6)
+        if movers:
+            best_m = movers[0]
+            sign = "+" if best_m.win_rate_delta > 0 else ""
+            self.mover_card.set_data(
+                best_m.hero_name,
+                f"{sign}{best_m.win_rate_delta:.2f}% WR за 3д (сейчас {best_m.win_rate:.2f}%)",
+                value_color="#f0b429",
             )
+        else:
+            self.mover_card.set_data("—", "Нет данных по тренду")
 
-        # 5. Новые герои (с иконками)
-        new_heroes = self.db.get_new_heroes(limit=5)
-        self.new_heroes_table.setRowCount(len(new_heroes))
-        for idx, h in enumerate(new_heroes):
-            id_item = QTableWidgetItem(str(h.hero_id))
-            id_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+        # 3. Команда
+        summaries = self.db.get_team_summaries(game_mode=game_mode)
+        total_m = sum(s.match_count for s in summaries)
+        total_w = sum(s.win_count for s in summaries)
+        avg_wr = (total_w / total_m * 100.0) if total_m > 0 else 0.0
+        self.team_card.set_data(
+            f"{len(summaries)} / 5 игр.",
+            f"Средний WR: {avg_wr:.1f}% ({total_m:,} матчей)".replace(",", " ") if total_m else "Добавьте SteamID друзей",
+            value_color="#56e37a" if avg_wr >= 51.0 else "#ffffff",
+        )
 
-            name_text = f"{h.label}  [NEW]" if h.is_new else h.label
-            name_item = QTableWidgetItem(self.icons.hero_icon(h.name), name_text)
-            if h.is_new:
-                name_item.setForeground(QColor("#f0b429"))
-
-            attr_item = QTableWidgetItem(h.primary_attr or "—")
-            self.new_heroes_table.setItem(idx, 0, id_item)
-            self.new_heroes_table.setItem(idx, 1, name_item)
-            self.new_heroes_table.setItem(idx, 2, attr_item)
-
-        # 6. Топ-5 меты в текущем режиме (с иконками)
-        mode_label = GAME_MODES_BY_CODE[game_mode].label if game_mode in GAME_MODES_BY_CODE else game_mode
-        self.top_meta_title.setText(f"Топ-5 метовых героев — {mode_label}")
-        top_meta = self.db.get_meta_stats(game_mode=game_mode, bracket_id="ALL", position_id="ALL", limit=5)
-        self.top_meta_table.setRowCount(len(top_meta))
-        for idx, row in enumerate(top_meta):
+        # 4. Таблица «Главные имбы дня»
+        self.movers_title.setText(f"Главные имбы дня — {mode_label}")
+        self.movers_table.setRowCount(len(movers))
+        for idx, row in enumerate(movers):
+            tier = compute_meta_tier(row.win_rate, row.pick_rate, row.win_rate_delta)
+            t_item = QTableWidgetItem(tier)
             hero_item = QTableWidgetItem(self.icons.hero_icon(row.hero_internal_name), row.hero_name)
+
             m_item = QTableWidgetItem(f"{row.match_count:,}".replace(",", " "))
             m_item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
 
             wr_item = QTableWidgetItem(f"{row.win_rate:.2f}%")
-            wr_item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-            wr_item.setForeground(QColor("#4cd964" if row.win_rate >= 51.0 else "#e6edf3"))
+            wr_item.setData(Qt.ItemDataRole.UserRole, row.win_rate)
 
-            delta_sign = "+" if row.win_rate_delta > 0 else ""
-            d_item = QTableWidgetItem(f"{delta_sign}{row.win_rate_delta:.2f}%")
+            sign = "+" if row.win_rate_delta > 0 else ""
+            d_item = QTableWidgetItem(f"{sign}{row.win_rate_delta:.2f}%")
             d_item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-            if row.win_rate_delta > 0:
-                d_item.setForeground(QColor("#4cd964"))
-            elif row.win_rate_delta < 0:
-                d_item.setForeground(QColor("#ff6b6b"))
+            d_item.setForeground(QColor("#56e37a" if row.win_rate_delta > 0 else "#ff7b7b"))
 
-            self.top_meta_table.setItem(idx, 0, hero_item)
-            self.top_meta_table.setItem(idx, 1, m_item)
-            self.top_meta_table.setItem(idx, 2, wr_item)
-            self.top_meta_table.setItem(idx, 3, d_item)
+            self.movers_table.setItem(idx, 0, t_item)
+            self.movers_table.setItem(idx, 1, hero_item)
+            self.movers_table.setItem(idx, 2, m_item)
+            self.movers_table.setItem(idx, 3, wr_item)
+            self.movers_table.setItem(idx, 4, d_item)
 
-        # 7. Служебная инфа БД
-        token_status = "Активен" if get_stratz_token() else "НЕ задан (работает только Valve Datafeed)"
-        err_part = f" | Последняя ошибка: {usage.last_error}" if usage.last_error else ""
-        self.db_info_lbl.setText(
-            f"Токен STRATZ: {token_status} | БД: {DB_PATH} | Иконки: {IMAGES_DIR}\n"
-            f"Синхронизация (UTC) — Константы: {usage.last_sync_constants} | "
-            f"Мета: {usage.last_sync_meta} | Команда: {usage.last_sync_team}{err_part}"
-        )
+        # 5. Таблица «Новые герои патча» + их текущий WR в мете
+        new_heroes = self.db.get_new_heroes(limit=6)
+        self.new_heroes_table.setRowCount(len(new_heroes))
+        for idx, h in enumerate(new_heroes):
+            label = f"{h.label}  [NEW]" if h.is_new else h.label
+            h_item = QTableWidgetItem(self.icons.hero_icon(h.name), label)
+            if h.is_new:
+                h_item.setForeground(QColor("#f0b429"))
+
+            attr_item = QTableWidgetItem(h.primary_attr or "—")
+            meta_row = meta_by_id.get(h.hero_id)
+            if meta_row:
+                mc_item = QTableWidgetItem(f"{meta_row.match_count:,}".replace(",", " "))
+                mc_item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+                wr_item = QTableWidgetItem(f"{meta_row.win_rate:.2f}%")
+                wr_item.setData(Qt.ItemDataRole.UserRole, meta_row.win_rate)
+            else:
+                mc_item = QTableWidgetItem("—")
+                mc_item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+                wr_item = QTableWidgetItem("—")
+
+            self.new_heroes_table.setItem(idx, 0, h_item)
+            self.new_heroes_table.setItem(idx, 1, attr_item)
+            self.new_heroes_table.setItem(idx, 2, mc_item)
+            self.new_heroes_table.setItem(idx, 3, wr_item)
+
+        # 6. Нижняя полоса команды (до 5 мини-карточек)
+        self.team_box_title.setText(f"Ваша команда — {mode_label}")
+        self._clear_team_strip()
+        if not summaries:
+            empty_lbl = QLabel("Команда пока не настроена — перейдите на вкладку «Команда», чтобы добавить 5 игроков.")
+            empty_lbl.setObjectName("MutedLabel")
+            self.team_strip_layout.addWidget(empty_lbl)
+        else:
+            for s in summaries[:5]:
+                mini = QFrame()
+                mini.setObjectName("ItemChip")
+                ml = QVBoxLayout(mini)
+                ml.setContentsMargins(10, 8, 10, 8)
+                ml.setSpacing(4)
+
+                id_row = QHBoxLayout()
+                id_row.setSpacing(8)
+                av = QLabel()
+                av.setFixedSize(34, 34)
+                av.setPixmap(self.icons.avatar_pixmap(s.steam_account_id, 34, radius=6))
+
+                nm_col = QVBoxLayout()
+                nm_col.setSpacing(0)
+                slot_tag = f"POS {s.slot}" if 1 <= s.slot <= 5 else "Игрок"
+                alias_line = QLabel(f"{slot_tag} · {s.custom_name or s.persona_name}")
+                alias_line.setStyleSheet("font-weight: 700; font-size: 13px; color: #f0f4f8;")
+                nick_raw = s.persona_name or str(s.steam_account_id)
+                if len(nick_raw) > 19:
+                    nick_raw = nick_raw[:18] + "…"
+                nick_line = QLabel(nick_raw)
+                nick_line.setStyleSheet("font-size: 11px; color: rgba(230, 237, 243, 0.52);")
+                nm_col.addWidget(alias_line)
+                nm_col.addWidget(nick_line)
+
+                id_row.addWidget(av)
+                id_row.addLayout(nm_col, 1)
+                ml.addLayout(id_row)
+
+                rank_line = QLabel(
+                    f"{format_season_rank(s.season_rank)} · WR {s.win_rate:.1f}% ({s.match_count} игр)"
+                    if s.match_count
+                    else f"{format_season_rank(s.season_rank)} · нет матчей"
+                )
+                rank_line.setObjectName("MutedLabel")
+
+                pick_text = f"Пик: {s.selected_hero_name}" if s.selected_hero_name else f"Топ: {s.top_hero_name}"
+                pick_line = QLabel(pick_text)
+                pick_line.setStyleSheet("color: #f0b429; font-size: 12px; font-weight: 600;")
+
+                ml.addWidget(rank_line)
+                ml.addWidget(pick_line)
+                self.team_strip_layout.addWidget(mini, 1)

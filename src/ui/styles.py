@@ -1,15 +1,15 @@
-"""QSS stylesheet for Dota 2 Meta & Team Tracker."""
+"""QSS stylesheet for Dota 2 Meta & Team Tracker (Variant A — STRATZ / D2PT style)."""
 
 DARK_STYLESHEET = """
-QMainWindow {
-    background-color: #11161d;
+QMainWindow, QDialog {
+    background-color: #0f141b;
     color: #e6edf3;
     font-family: "Segoe UI", Arial, sans-serif;
     font-size: 13px;
 }
 
 QWidget {
-    background-color: #11161d;
+    background-color: #0f141b;
     color: #e6edf3;
     font-family: "Segoe UI", Arial, sans-serif;
     font-size: 13px;
@@ -20,42 +20,81 @@ QLabel {
 }
 
 #Sidebar {
-    background-color: #0c1016;
-    border-right: 1px solid #242f3d;
+    background-color: #0b0f15;
+    border-right: 1px solid #1f2a38;
 }
 
 #TopBar {
-    background-color: #151c26;
-    border-bottom: 1px solid #242f3d;
+    background-color: #131a24;
+    border-bottom: 1px solid #1f2a38;
 }
 
 #AppTitle {
-    font-size: 17px;
+    font-size: 16px;
     font-weight: 700;
     color: #f0b429;
-    letter-spacing: 0.5px;
+    letter-spacing: 0.6px;
 }
 
 #SectionTitle {
     font-size: 14px;
     font-weight: 700;
-    color: #e6edf3;
-    margin-bottom: 2px;
+    color: #f0f4f8;
+}
+
+#StageTitle {
+    font-size: 12px;
+    font-weight: 700;
+    color: #f0b429;
+    padding: 4px 2px 2px 2px;
+    text-transform: uppercase;
 }
 
 #MutedLabel {
-    color: #8b9bb4;
+    color: #8798b0;
     font-size: 12px;
 }
 
 QFrame#Card {
-    background-color: #171f2a;
-    border: 1px solid #263242;
-    border-radius: 8px;
+    background-color: #161e29;
+    border: 1px solid #243040;
+    border-radius: 10px;
+}
+
+QFrame#PlayerCard {
+    background-color: #161e29;
+    border: 1px solid #253345;
+    border-radius: 10px;
+}
+
+QFrame#PlayerCard:hover {
+    background-color: #1b2533;
+    border-color: #3c526e;
+}
+
+QFrame#PlayerCard[selected="true"] {
+    background-color: #1c2736;
+    border: 2px solid #f0b429;
+}
+
+QFrame#PlayerCard[empty="true"] {
+    background-color: #121821;
+    border: 1px dashed #2d3c50;
+}
+
+QFrame#PlayerCard[empty="true"]:hover {
+    border-color: #f0b429;
+    background-color: #161f2b;
+}
+
+QFrame#ItemChip {
+    background-color: #121923;
+    border: 1px solid #222e3e;
+    border-radius: 6px;
 }
 
 QLabel#CardTitle {
-    color: #8b9bb4;
+    color: #8798b0;
     font-size: 12px;
     font-weight: 600;
 }
@@ -66,24 +105,42 @@ QLabel#CardValue {
     font-weight: 700;
 }
 
+QLabel#PosBadge {
+    background-color: #233042;
+    color: #f0b429;
+    border-radius: 4px;
+    padding: 2px 6px;
+    font-size: 11px;
+    font-weight: 700;
+}
+
+QLabel#RankBadge {
+    background-color: #1d2735;
+    color: #a9bad0;
+    border-radius: 4px;
+    padding: 2px 6px;
+    font-size: 11px;
+    font-weight: 600;
+}
+
 QPushButton {
-    background-color: #1f2a38;
+    background-color: #1d2836;
     color: #e6edf3;
-    border: 1px solid #304054;
+    border: 1px solid #2e3e52;
     border-radius: 6px;
-    padding: 7px 14px;
+    padding: 6px 13px;
     font-weight: 600;
 }
 
 QPushButton:hover {
-    background-color: #29384b;
+    background-color: #263547;
     border-color: #46607d;
 }
 
 QPushButton:disabled {
-    background-color: #18202a;
-    color: #5d6e82;
-    border-color: #232e3c;
+    background-color: #161d26;
+    color: #56667a;
+    border-color: #212c39;
 }
 
 QPushButton#PrimaryButton {
@@ -96,31 +153,66 @@ QPushButton#PrimaryButton:hover {
     background-color: #dc5845;
 }
 
+QPushButton#GhostButton {
+    background-color: transparent;
+    border: 1px solid #2a394c;
+    color: #a8b9cf;
+    padding: 5px 10px;
+}
+
+QPushButton#GhostButton:hover {
+    background-color: #1b2533;
+    color: #ffffff;
+}
+
 QPushButton#NavButton {
     background-color: transparent;
     border: none;
-    border-radius: 6px;
+    border-radius: 7px;
     text-align: left;
     padding: 10px 12px;
     font-size: 13px;
-    color: #9fb0c7;
+    color: #97a8bf;
 }
 
 QPushButton#NavButton:hover {
-    background-color: #17202c;
+    background-color: #161f2b;
     color: #ffffff;
 }
 
 QPushButton#NavButton[active="true"] {
-    background-color: #1e2a3a;
+    background-color: #1c2736;
     color: #f0b429;
     border-left: 3px solid #f0b429;
 }
 
+QPushButton#RolePill {
+    background-color: #161e29;
+    color: #9fb0c7;
+    border: 1px solid #263345;
+    border-radius: 15px;
+    padding: 5px 13px;
+    font-size: 12px;
+    font-weight: 600;
+}
+
+QPushButton#RolePill:hover {
+    background-color: #1e2a3a;
+    color: #ffffff;
+    border-color: #3d526e;
+}
+
+QPushButton#RolePill[active="true"] {
+    background-color: #f0b429;
+    color: #0d1218;
+    border-color: #f0b429;
+    font-weight: 700;
+}
+
 QLineEdit, QComboBox {
-    background-color: #0e131a;
+    background-color: #0d1219;
     color: #e6edf3;
-    border: 1px solid #2d3b4e;
+    border: 1px solid #29374a;
     border-radius: 6px;
     padding: 6px 10px;
     min-height: 20px;
@@ -131,54 +223,75 @@ QLineEdit:focus, QComboBox:focus {
 }
 
 QComboBox QAbstractItemView {
-    background-color: #151c26;
+    background-color: #151d28;
     color: #e6edf3;
-    selection-background-color: #28374a;
+    selection-background-color: #273a52;
     border: 1px solid #2d3b4e;
 }
 
 QTableWidget {
-    background-color: #141b24;
-    alternate-background-color: #18212d;
-    gridline-color: #222d3b;
-    border: 1px solid #263242;
-    border-radius: 6px;
-    selection-background-color: #273c56;
+    background-color: #131a23;
+    alternate-background-color: #17202c;
+    gridline-color: #1f2a38;
+    border: 1px solid #243040;
+    border-radius: 8px;
+    selection-background-color: #243952;
     selection-color: #ffffff;
 }
 
 QTableWidget::item {
-    padding: 3px 6px;
+    padding: 2px 6px;
 }
 
 QTableWidget::item:hover {
-    background-color: #1f2d3f;
+    background-color: #1d2b3d;
 }
 
 QHeaderView::section {
-    background-color: #1b2430;
-    color: #a8b8cc;
+    background-color: #1a2330;
+    color: #9fb1c7;
     padding: 7px 8px;
     border: none;
-    border-right: 1px solid #263242;
-    border-bottom: 1px solid #263242;
+    border-right: 1px solid #243040;
+    border-bottom: 1px solid #243040;
     font-weight: 600;
+    font-size: 12px;
+}
+
+QProgressBar {
+    background-color: #0e141c;
+    border: 1px solid #263345;
+    border-radius: 5px;
+    text-align: center;
+    color: #e6edf3;
+    font-size: 11px;
+    height: 16px;
+}
+
+QProgressBar::chunk {
+    background-color: #2ea043;
+    border-radius: 4px;
+}
+
+QScrollArea {
+    border: none;
+    background-color: transparent;
 }
 
 QSplitter::handle {
-    background-color: #242f3d;
+    background-color: #1f2a38;
 }
 
 QScrollBar:vertical {
-    background: #11161d;
-    width: 10px;
+    background: #0f141b;
+    width: 9px;
     margin: 0px;
 }
 
 QScrollBar::handle:vertical {
     background: #2b384a;
     min-height: 24px;
-    border-radius: 5px;
+    border-radius: 4px;
 }
 
 QScrollBar::handle:vertical:hover {
@@ -190,8 +303,8 @@ QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
 }
 
 QStatusBar {
-    background-color: #0c1016;
-    color: #8b9bb4;
-    border-top: 1px solid #242f3d;
+    background-color: #0b0f15;
+    color: #8798b0;
+    border-top: 1px solid #1f2a38;
 }
 """

@@ -8,6 +8,7 @@ import requests
 
 from src.config import (
     BRACKET_OPTIONS,
+    BRACKET_TO_BASIC_BRACKET,
     GAME_MODES_BY_CODE,
     POSITION_OPTIONS,
     STRATZ_GRAPHQL_URL,
@@ -183,6 +184,7 @@ class StratzClient:
             steamAccount {{
               id
               name
+              avatar
               seasonRank
             }}
             matchCount
@@ -211,7 +213,8 @@ class StratzClient:
         if bracket_id != "ALL":
             if bracket_id not in VALID_BRACKETS:
                 raise ValueError(f"Неизвестный ранг: {bracket_id}")
-            args.append(f"bracketBasicIds: [{bracket_id}]")
+            basic_bracket = BRACKET_TO_BASIC_BRACKET[bracket_id]
+            args.append(f"bracketBasicIds: [{basic_bracket}]")
         if position_id != "ALL":
             if position_id not in VALID_POSITIONS:
                 raise ValueError(f"Неизвестная позиция: {position_id}")

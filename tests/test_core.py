@@ -6,7 +6,12 @@ from pathlib import Path
 import pytest
 
 from src.api.stratz_client import StratzCallResult
-from src.config import format_season_rank, normalize_steam_id32
+from src.config import (
+    compute_meta_tier,
+    format_relative_time,
+    format_season_rank,
+    normalize_steam_id32,
+)
 from src.database.db import DatabaseManager
 from src.models.domain import Hero, Item, PatchInfo
 from src.services.asset_manager import AssetManager, hero_slug, item_slug
@@ -105,8 +110,13 @@ class FakeStratzClient:
 def test_normalize_steam_id32() -> None:
     assert normalize_steam_id32("123456789") == 123456789
     assert normalize_steam_id32(76561198083722517) == 123456789
+    assert normalize_steam_id32("https://stratz.com/players/884797802") == 884797802
+    assert normalize_steam_id32("https://www.dotabuff.com/players/884797802/") == 884797802
+    assert normalize_steam_id32("https://steamcommunity.com/profiles/76561198083722517") == 123456789
     with pytest.raises(ValueError):
         normalize_steam_id32("0")
+    with pytest.raises(ValueError):
+        normalize_steam_id32("not-an-id")
 
 
 def test_format_season_rank() -> None:
@@ -193,6 +203,13 @@ def test_sync_service_and_db_pipeline(tmp_path: Path) -> None:
     assert db.get_player_hero_stats(123456789, "ALL_PICK_RANKED") == []
 
 
+def test_tier_and_relative_time() -> None:
+    assert compute_meta_tier(55.0, 12.0, 1.5) == "S"
+    assert compute_meta_tier(51.5, 8.0, 0.2) == "A"
+    assert compute_meta_tier(45.0, 2.0, -1.5) == "D"
+    assert format_relative_time("") == "еще не обновлялось"
+
+
 def test_gui_headless_smoke(tmp_path: Path) -> None:
     os.environ["QT_QPA_PLATFORM"] = "offscreen"
     os.environ["AUTO_SYNC_ON_STARTUP"] = "false"
@@ -203,18 +220,24 @@ def test_gui_headless_smoke(tmp_path: Path) -> None:
     app = QApplication.instance() or QApplication([])
     db = DatabaseManager(db_path=tmp_path / "ui.db")
     service = SyncService(db=db, valve_client=FakeValveClient(), stratz_client=FakeStratzClient())
-    db.add_or_update_team_member(123456789, "Tester", "Mid")
+    db.add_or_update_team_member(123456789, "Tester", "Pos 2 · Мид", slot=2)
     service.sync_all(game_mode="ALL_PICK_RANKED")
     service.sync_hero_item_builds(hero_id=145)
+    db.set_team_member_hero(123456789, 1)
 
     assets = AssetManager(heroes_dir=tmp_path / "heroes", items_dir=tmp_path / "items")
     win = MainWindow(db=db, sync_service=service, asset_manager=assets)
+
+    # Проверяем все 4 вкладки (Обзор, Мета, Команда, Настройки)
+    assert win.overview_page.movers_table.rowCount() >= 1
     assert win.meta_page.table.rowCount() == 2
-    assert win.meta_page.items_table.rowCount() == 2
-    assert win.team_page.team_table.rowCount() == 1
+    assert win.meta_page.rendered_items_count == 2
+    assert win.team_page._cards[2].steam_account_id == 123456789
     assert win.team_page.heroes_table.rowCount() == 2
 
-    # Переключение режимов не ломает UI
+    # Переключение вкладок и режимов не ломает UI
+    for idx in range(4):
+        win._switch_page(idx)
     idx_sd = win.mode_combo.findData("SINGLE_DRAFT")
     win.mode_combo.setCurrentIndex(idx_sd)
     assert win.current_game_mode() == "SINGLE_DRAFT"

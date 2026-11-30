@@ -7,6 +7,7 @@ from src.api.stratz_client import StratzAuthError, StratzClient, StratzError
 from src.api.valve_client import ValveDatafeedClient
 from src.config import get_cache_ttl_minutes, get_stratz_token
 from src.database.db import DatabaseManager, utc_now_iso
+from src.services.asset_manager import AssetManager
 from src.models.domain import (
     Hero,
     HeroItemBuildRow,
@@ -161,10 +162,12 @@ class SyncService:
         db: DatabaseManager,
         valve_client: ValveDatafeedClient | None = None,
         stratz_client: StratzClient | None = None,
+        asset_manager: AssetManager | None = None,
     ) -> None:
         self.db = db
         self.valve = valve_client or ValveDatafeedClient()
         self._injected_stratz = stratz_client
+        self.assets = asset_manager or AssetManager()
 
     def _get_stratz_client(self) -> StratzClient:
         if self._injected_stratz is not None:
@@ -205,16 +208,6 @@ class SyncService:
         try:
             heroes, status, ms = self.valve.fetch_heroes("english")
             self.db.log_api_call("VALVE", "herolist_en", status, ms, cost_units=1)
-            # Дополнительно подтянем русские локализации (бесплатно)
-            try:
-                heroes_ru, status_ru, ms_ru = self.valve.fetch_heroes("russian")
-                self.db.log_api_call("VALVE", "herolist_ru", status_ru, ms_ru, cost_units=1)
-                ru_map = {h.hero_id: h.ru_name for h in heroes_ru if h.ru_name}
-                for h in heroes:
-                    if h.hero_id in ru_map:
-                        h.ru_name = ru_map[h.hero_id]
-            except Exception:
-                pass
             heroes_count = self.db.upsert_heroes(heroes)
         except Exception as exc:
             self.db.log_api_call("VALVE", "herolist", 0, 0, cost_units=1, error_message=str(exc))
@@ -403,7 +396,11 @@ class SyncService:
 
             acc = pdata.get("steamAccount") or {}
             persona_name = str(acc.get("name") or "")
+            avatar_url = str(acc.get("avatar") or "")
             season_rank = acc.get("seasonRank")
+
+            if avatar_url:
+                self.assets.download_avatar(sid, avatar_url)
 
             raw_heroes = pdata.get("heroesPerformance") or []
             hero_stats: list[PlayerHeroStat] = []
@@ -442,6 +439,7 @@ class SyncService:
                 match_count=mode_matches,
                 win_count=mode_wins,
                 hero_stats=hero_stats,
+                avatar_url=avatar_url,
             )
             updated_count += 1
 
