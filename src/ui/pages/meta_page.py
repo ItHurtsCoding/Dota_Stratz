@@ -3,6 +3,7 @@ from __future__ import annotations
 from PySide6.QtCore import QSize, Qt, Signal
 from PySide6.QtGui import QColor, QPixmap
 from PySide6.QtWidgets import (
+    QCheckBox,
     QComboBox,
     QFrame,
     QHBoxLayout,
@@ -21,7 +22,7 @@ from PySide6.QtWidgets import (
 from src.config import (
     BRACKET_OPTIONS,
     GAME_MODES_BY_CODE,
-    compute_meta_tier,
+    compute_position_meta_tier,
     format_relative_time,
     get_stratz_token,
 )
@@ -39,7 +40,15 @@ ROLE_PILLS: tuple[tuple[str, str], ...] = (
     ("POSITION_5", "Pos 5 · Хард-сап"),
 )
 
-TIER_RANK: dict[str, int] = {"S": 5, "A": 4, "B": 3, "C": 2, "D": 1}
+TIER_RANK: dict[str, int] = {"S": 5, "A": 4, "B": 3, "C": 2, "D": 1, "": 0}
+
+POS_RU_SHORT: dict[str, str] = {
+    "POSITION_1": "Керри (Pos 1)",
+    "POSITION_2": "Мид (Pos 2)",
+    "POSITION_3": "Оффлейн (Pos 3)",
+    "POSITION_4": "Саппорт (Pos 4)",
+    "POSITION_5": "Хард-сап (Pos 5)",
+}
 
 
 class MetaPage(QWidget):
@@ -57,6 +66,7 @@ class MetaPage(QWidget):
         self._selected_hero_id: int | None = None
         self._selected_hero_row: MetaHeroRow | None = None
         self._meta_rows_by_id: dict[int, MetaHeroRow] = {}
+        self._tier_info_by_id: dict[int, tuple[str, bool, str]] = {}  # hero_id -> (tier, is_off_role, main_role)
         self._auto_requested_builds: set[tuple[int, str, str]] = set()
         self._auto_requested_slices: set[tuple[str, str, str]] = set()
         self.rendered_items_count = 0
@@ -109,9 +119,14 @@ class MetaPage(QWidget):
         self.sync_slice_btn = QPushButton("Обновить срез")
         self.sync_slice_btn.clicked.connect(self._emit_sync_slice)
 
+        self.hide_offrole_chk = QCheckBox("Скрыть непрофильных")
+        self.hide_offrole_chk.setToolTip("Скрывать героев без тира (непрофильных для выбранной позиции)")
+        self.hide_offrole_chk.toggled.connect(lambda _c: self.refresh_from_db(self._current_game_mode, auto_fetch=False))
+
         filter_row.addWidget(self.search_input, 2)
         filter_row.addWidget(QLabel("Ранг:"))
         filter_row.addWidget(self.bracket_combo, 1)
+        filter_row.addWidget(self.hide_offrole_chk)
         filter_row.addWidget(self.sync_slice_btn)
         root.addLayout(filter_row)
 
@@ -319,11 +334,16 @@ class MetaPage(QWidget):
         else:
             self.hero_portrait_lbl.clear()
 
-        tier = compute_meta_tier(hr.win_rate, hr.pick_rate, hr.win_rate_delta)
+        tier, is_off_role, main_role = self._tier_info_by_id.get(hr.hero_id, ("", False, ""))
         self.hero_title_lbl.setText(hr.hero_name)
-        self.hero_sub_lbl.setText(
-            f"Тир {tier} · {hr.primary_attr or '—'} · WR {hr.win_rate:.1f}%"
-        )
+        if is_off_role:
+            role_note = f"основная роль: {main_role}" if main_role else "вне профильной позиции"
+            self.hero_sub_lbl.setText(f"Без тира ({role_note}) · WR {hr.win_rate:.1f}%")
+        else:
+            t_lbl = f"Тир {tier}" if tier else "Без тира"
+            self.hero_sub_lbl.setText(
+                f"{t_lbl} · {hr.primary_attr or '—'} · WR {hr.win_rate:.1f}%"
+            )
 
         bracket = self.current_bracket()
         position = self.current_position()
@@ -407,21 +427,75 @@ class MetaPage(QWidget):
             else:
                 self.meta_info_lbl.setText("Нет данных для этого фильтра — нажмите «Обновить срез».")
 
-        self.table.setSortingEnabled(False)
-        self.table.setRowCount(len(rows))
+        # Подгружаем распределение всех 127 героев по 5 позициям (из кэша overview_role_meta, 0 запросов API)
+        role_meta = self.db.get_overview_role_meta(game_mode=game_mode, limit_per_role=140)
+        if not any(role_meta.values()) and game_mode != "ALL_PICK_RANKED":
+            role_meta = self.db.get_overview_role_meta(game_mode="ALL_PICK_RANKED", limit_per_role=140)
+        hero_pos_counts: dict[int, dict[str, int]] = {}
+        for pos_k, entries in role_meta.items():
+            for e in entries:
+                hero_pos_counts.setdefault(e.hero_id, {})[pos_k] = int(e.match_count)
 
-        for idx, r in enumerate(rows):
-            tier = compute_meta_tier(r.win_rate, r.pick_rate, r.win_rate_delta)
-            tier_item = NumericTableItem(tier, TIER_RANK.get(tier, 0))
+        # Общее число пиков в срезе (считаем по полному срезу без текстового поиска, чтобы фильтр поиска не ломал тиры)
+        full_slice_rows = (
+            self.db.get_meta_stats(game_mode=game_mode, bracket_id=bracket, position_id=position, search_text="")
+            if search.strip()
+            else rows
+        )
+        total_slice_picks = sum(r.match_count for r in full_slice_rows)
+
+        self._tier_info_by_id.clear()
+        hide_offrole = self.hide_offrole_chk.isChecked() and position != "ALL"
+
+        prepared: list[tuple[MetaHeroRow, str, float, bool, str, float | None]] = []
+        for r in rows:
+            pos_dist = hero_pos_counts.get(r.hero_id) or {}
+            tot_h = sum(pos_dist.values())
+            hero_role_share: float | None = None
+            main_role = ""
+            if tot_h >= 100 and position != "ALL":
+                hero_role_share = round((pos_dist.get(position, 0) / tot_h) * 100.0, 1)
+                best_pos = max(pos_dist.items(), key=lambda kv: kv[1])[0]
+                main_role = POS_RU_SHORT.get(best_pos, best_pos)
+
+            tier, sort_score, is_off_role = compute_position_meta_tier(
+                win_rate=r.win_rate,
+                match_count=r.match_count,
+                total_slice_picks=total_slice_picks,
+                win_rate_delta=r.win_rate_delta,
+                position_id=position,
+                hero_role_share_pct=hero_role_share,
+            )
+            self._tier_info_by_id[r.hero_id] = (tier, is_off_role, main_role)
+            if hide_offrole and is_off_role:
+                continue
+            prepared.append((r, tier, sort_score, is_off_role, main_role, hero_role_share))
+
+        self.table.setSortingEnabled(False)
+        self.table.setRowCount(len(prepared))
+
+        for idx, (r, tier, sort_score, is_off_role, main_role, hero_role_share) in enumerate(prepared):
+            # Пустой текст '' -> TierBadgeDelegate НЕ рисует иконку тира; отрицательный sort_score -> в самом низу списка
+            tier_item = NumericTableItem(tier, sort_score)
+            if is_off_role:
+                tip_role = f"Основная роль: {main_role}" if main_role else "Мало матчей на этой роли"
+                sh_s = f" ({hero_role_share:.1f}% игр героя)" if hero_role_share is not None else ""
+                tier_item.setToolTip(f"Непрофильная позиция{sh_s}. {tip_role}.")
 
             display = f"{r.hero_name}  [NEW]" if r.is_new else r.hero_name
             name_item = QTableWidgetItem(self.icons.hero_icon(r.hero_internal_name), display)
             name_item.setData(Qt.ItemDataRole.UserRole, r.hero_id)
-            if r.is_new:
+            if is_off_role:
+                name_item.setForeground(QColor("#64748b"))
+                if main_role:
+                    name_item.setToolTip(f"{r.hero_name} — непрофильная роль (основная: {main_role})")
+            elif r.is_new:
                 name_item.setForeground(QColor("#f0b429"))
 
             matches_item = NumericTableItem(f"{r.match_count:,}".replace(",", " "), r.match_count)
             matches_item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            if is_off_role:
+                matches_item.setForeground(QColor("#64748b"))
 
             wr_item = NumericTableItem(f"{r.win_rate:.2f}%", r.win_rate)
             wr_item.setData(Qt.ItemDataRole.UserRole, r.win_rate)
@@ -445,8 +519,8 @@ class MetaPage(QWidget):
             self.table.setItem(idx, 5, delta_item)
 
         self.table.setSortingEnabled(True)
-        # По умолчанию сортируем по WR % (колонка 3) по убыванию
-        self.table.sortItems(3, Qt.SortOrder.DescendingOrder)
+        # По умолчанию сортируем по умному Тиру + Рейтингу на позиции (S -> A -> B -> C -> D -> непрофильные без тира внизу)
+        self.table.sortItems(0, Qt.SortOrder.DescendingOrder)
 
         if not rows:
             self._selected_hero_id = None

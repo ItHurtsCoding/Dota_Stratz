@@ -9,6 +9,7 @@ from src.api.stratz_client import StratzCallResult
 from src.config import (
     compute_average_team_rank,
     compute_meta_tier,
+    compute_position_meta_tier,
     format_relative_time,
     format_season_rank,
     normalize_steam_id32,
@@ -343,6 +344,27 @@ def test_tier_and_relative_time() -> None:
     assert compute_meta_tier(51.5, 8.0, 0.2) == "A"
     assert compute_meta_tier(45.0, 2.0, -1.5) == "D"
     assert format_relative_time("") == "еще не обновлялось"
+
+    # Ringmaster на Pos 3 (Оффлейн): 0.2% игр героя -> без иконки тира ('') и внизу списка!
+    rm_p3_tier, rm_p3_score, rm_p3_off = compute_position_meta_tier(
+        win_rate=56.0, match_count=85, total_slice_picks=200000,
+        win_rate_delta=1.0, position_id="POSITION_3", hero_role_share_pct=0.2,
+    )
+    assert rm_p3_tier == "" and rm_p3_off is True and rm_p3_score < 0
+
+    # Сильный профильный оффлейнер (Beastmaster Pos 3: 53.5% WR, 5% пиков роли, 92% игр на Pos 3) -> S/A
+    bm_tier, bm_score, bm_off = compute_position_meta_tier(
+        win_rate=53.5, match_count=10000, total_slice_picks=200000,
+        win_rate_delta=0.8, position_id="POSITION_3", hero_role_share_pct=92.0,
+    )
+    assert bm_tier in ("S", "A") and bm_off is False and bm_score > rm_p3_score
+
+    # Ringmaster на Pos 4 (42% игр героя, 2% пиков роли, 53% WR) -> полноценный тир A/S
+    rm_p4_tier, _, rm_p4_off = compute_position_meta_tier(
+        win_rate=53.0, match_count=4500, total_slice_picks=200000,
+        win_rate_delta=0.5, position_id="POSITION_4", hero_role_share_pct=42.0,
+    )
+    assert rm_p4_tier in ("S", "A", "B") and rm_p4_off is False
 
 
 def test_match_verdict_and_lanes() -> None:

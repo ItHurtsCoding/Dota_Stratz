@@ -8,7 +8,7 @@ from pathlib import Path
 from dotenv import load_dotenv, set_key
 
 # Версия приложения (с каждым новым изменением +0.0.1; после 1.0.10 -> 1.1.0)
-APP_VERSION = "1.1.4"
+APP_VERSION = "1.1.5"
 
 # Корневая директория проекта (E:\stratz)
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -223,7 +223,7 @@ def format_relative_time(utc_iso: str) -> str:
 
 
 def compute_meta_tier(win_rate: float, pick_rate: float, delta: float) -> str:
-    """Вычисляет тир героя (S / A / B / C / D) по винрейту, популярности и тренду."""
+    """Вычисляет базовый тир героя (S / A / B / C / D) по винрейту, популярности и тренду."""
     score = (win_rate - 50.0) * 2.0 + min(pick_rate, 20.0) * 0.14 + max(-2.0, min(delta, 2.5)) * 0.6
     if win_rate >= 53.0 or score >= 6.8:
         return "S"
@@ -234,6 +234,73 @@ def compute_meta_tier(win_rate: float, pick_rate: float, delta: float) -> str:
     if win_rate >= 46.8 or score >= -5.0:
         return "C"
     return "D"
+
+
+META_TIER_ORDER: dict[str, int] = {"S": 5, "A": 4, "B": 3, "C": 2, "D": 1, "": 0}
+
+
+def compute_position_meta_tier(
+    win_rate: float,
+    match_count: int,
+    total_slice_picks: int,
+    win_rate_delta: float,
+    position_id: str = "ALL",
+    hero_role_share_pct: float | None = None,
+) -> tuple[str, float, bool]:
+    """
+    Умный позиционный тир-алгоритм для вкладки «Мета и билды».
+    Возвращает: (tier: 'S'|'A'|'B'|'C'|'D'|'', sort_score, is_off_role).
+    - Для конкретной позиции (Pos 1–5) герои с малой долей матчей на роли (<0.45% пиков роли)
+      или непрофильной долей (<5% собственных игр героя на этой роли — например Ringmaster Pos 3)
+      НЕ получают иконку тира (tier='') и опускаются в самый низ списка.
+    - Для профильных героев учитывает сглаженный WR, популярность на роли, тренд 3д и профильность.
+    """
+    pos_share_pct = (match_count / max(1, total_slice_picks)) * 100.0
+
+    if position_id != "ALL":
+        too_few_on_role = total_slice_picks >= 10000 and (pos_share_pct < 0.45 or match_count < 120)
+        off_profile_role = hero_role_share_pct is not None and hero_role_share_pct < 5.0
+        if too_few_on_role or off_profile_role:
+            # Без иконки тира и далеко внизу таблицы
+            sub = (hero_role_share_pct or 0.0) * 0.1 + pos_share_pct
+            return "", -1000.0 + sub, True
+
+    # Байесовское сглаживание винрейта к 50%, чтобы малая выборка не залетала в S-тир
+    prior_m = max(350.0, total_slice_picks * 0.004) if total_slice_picks >= 10000 else 100.0
+    wins_est = match_count * (win_rate / 100.0)
+    smoothed_wr = ((wins_est + prior_m * 0.5) / (match_count + prior_m)) * 100.0
+
+    wr_term = (smoothed_wr - 50.0) * 5.0
+    if position_id != "ALL":
+        share_term = min(24.0, pos_share_pct * 3.6)
+        niche_penalty = -8.0 if (total_slice_picks >= 10000 and pos_share_pct < 1.0) else 0.0
+        affinity_term = 0.0
+        if hero_role_share_pct is not None:
+            if hero_role_share_pct >= 30.0:
+                affinity_term = 3.0
+            elif hero_role_share_pct < 12.0:
+                affinity_term = -6.0
+    else:
+        share_term = min(22.0, pos_share_pct * 9.0)
+        niche_penalty = -6.0 if (total_slice_picks >= 50000 and pos_share_pct < 0.25) else 0.0
+        affinity_term = 0.0
+
+    delta_term = max(-4.0, min(5.0, win_rate_delta * 1.4))
+    score = max(10.0, min(100.0, 44.0 + wr_term + share_term + delta_term + affinity_term + niche_penalty))
+
+    if score >= 82.0:
+        tier = "S"
+    elif score >= 68.0:
+        tier = "A"
+    elif score >= 54.0:
+        tier = "B"
+    elif score >= 40.0:
+        tier = "C"
+    else:
+        tier = "D"
+
+    sort_score = META_TIER_ORDER[tier] * 1000.0 + score
+    return tier, sort_score, False
 
 
 def normalize_steam_id32(raw_value: str | int) -> int:

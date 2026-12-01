@@ -72,7 +72,9 @@ def compute_meta_rows_from_win_day(
             agg_old[hero_id][1] += wins
 
     total_hero_picks = sum(v[0] for v in agg_7d.values())
-    estimated_matches = max(1.0, total_hero_picks / 10.0)
+    # На конкретной позиции (Pos 1–5) в каждом матче 2 игрока этой роли, а в общем срезе (ALL) — 10
+    slots_per_match = 2.0 if position_id != "ALL" else 10.0
+    estimated_matches = max(1.0, total_hero_picks / slots_per_match)
     now = utc_now_iso()
 
     rows: list[MetaHeroRow] = []
