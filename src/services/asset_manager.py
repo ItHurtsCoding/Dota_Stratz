@@ -8,6 +8,8 @@ from typing import Iterable
 import requests
 
 from src.config import (
+    ABILITY_ICON_URLS,
+    ABILITY_IMAGES_DIR,
     AVATAR_IMAGES_DIR,
     HERO_ICON_URLS,
     HERO_IMAGES_DIR,
@@ -56,15 +58,41 @@ class AssetManager:
         heroes_dir: Path | str = HERO_IMAGES_DIR,
         items_dir: Path | str = ITEM_IMAGES_DIR,
         avatars_dir: Path | str = AVATAR_IMAGES_DIR,
+        abilities_dir: Path | str = ABILITY_IMAGES_DIR,
         timeout: float = 10.0,
     ) -> None:
         self.heroes_dir = Path(heroes_dir)
         self.items_dir = Path(items_dir)
         self.avatars_dir = Path(avatars_dir)
+        self.abilities_dir = Path(abilities_dir)
         self.timeout = timeout
         self.heroes_dir.mkdir(parents=True, exist_ok=True)
         self.items_dir.mkdir(parents=True, exist_ok=True)
         self.avatars_dir.mkdir(parents=True, exist_ok=True)
+        self.abilities_dir.mkdir(parents=True, exist_ok=True)
+
+    def get_ability_icon_path(self, ability_slug: str) -> Path | None:
+        slug = (ability_slug or "").strip().lower()
+        if not slug:
+            return None
+        path = self.abilities_dir / f"{slug}.png"
+        return path if path.exists() and path.stat().st_size > 200 else None
+
+    def download_ability_icons(self, slugs: Iterable[str]) -> int:
+        """Быстро докачивает только отсутствующие иконки способностей выбранного героя (0 квот STRATZ)."""
+        clean_slugs = sorted({(s or "").strip().lower() for s in slugs if (s or "").strip()})
+        downloaded = 0
+        if not clean_slugs:
+            return 0
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            futs = [
+                pool.submit(self._download_one, sl, self.abilities_dir / f"{sl}.png", ABILITY_ICON_URLS)
+                for sl in clean_slugs
+            ]
+            for fut in as_completed(futs):
+                if fut.result() == "downloaded":
+                    downloaded += 1
+        return downloaded
 
     def get_avatar_path(self, steam_account_id: int) -> Path | None:
         if not steam_account_id:

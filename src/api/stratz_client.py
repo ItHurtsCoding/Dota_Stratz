@@ -310,6 +310,91 @@ class StratzClient:
         """
         return self.execute_query(query)
 
+    def fetch_hero_pro_build(
+        self,
+        hero_id: int,
+        bracket_basic: str = "DIVINE_IMMORTAL",
+        position_id: str = "POSITION_2",
+    ) -> StratzCallResult:
+        """
+        1 ОДИН комбинированный GraphQL запрос -> полный 7k+ / Pro билд героя:
+        винрейт/матчи + стартовые предметы + сапоги + кор-предметы с минутами + раскачка + таланты.
+        """
+        valid_basic = {"HERALD_GUARDIAN", "CRUSADER_ARCHON", "LEGEND_ANCIENT", "DIVINE_IMMORTAL", "ALL"}
+        b_basic = bracket_basic if bracket_basic in valid_basic else "DIVINE_IMMORTAL"
+
+        basic_arg = "" if b_basic == "ALL" else f"bracketBasicIds: [{b_basic}], "
+        pos_arg = ""
+        win_pos_arg = ""
+        if position_id != "ALL":
+            if position_id not in VALID_POSITIONS:
+                raise ValueError(f"Неизвестная позиция: {position_id}")
+            pos_arg = f"positionIds: [{position_id}]"
+            win_pos_arg = f", positionIds: [{position_id}]"
+
+        # Маппинг RankBracketBasicEnum -> RankBracket для winWeek
+        basic_to_ranks = {
+            "HERALD_GUARDIAN": "HERALD, GUARDIAN",
+            "CRUSADER_ARCHON": "CRUSADER, ARCHON",
+            "LEGEND_ANCIENT": "LEGEND, ANCIENT",
+            "DIVINE_IMMORTAL": "DIVINE, IMMORTAL",
+        }
+        win_bracket_arg = (
+            f", bracketIds: [{basic_to_ranks[b_basic]}]" if b_basic in basic_to_ranks else ""
+        )
+
+        common_args = f"heroId: {int(hero_id)}, {basic_arg}{pos_arg}".rstrip(", ")
+
+        query = f"""
+        query HeroProBuild {{
+          heroStats {{
+            winWeek(heroIds: [{int(hero_id)}], take: 2{win_bracket_arg}{win_pos_arg}) {{
+              heroId
+              week
+              matchCount
+              winCount
+            }}
+            itemStartingPurchase({common_args}) {{
+              itemId
+              instance
+              wasGiven
+              matchCount
+              winCount
+            }}
+            itemBootPurchase({common_args}) {{
+              itemId
+              matchCount
+              winCount
+              time
+            }}
+            itemFullPurchase({common_args}) {{
+              itemId
+              matchCount
+              winCount
+              time
+            }}
+            abilityMinLevel({common_args}) {{
+              abilityId
+              level
+              matchCount
+              winCount
+            }}
+            abilityMaxLevel({common_args}) {{
+              abilityId
+              level
+              matchCount
+              winCount
+            }}
+            talent({common_args}) {{
+              abilityId
+              matchCount
+              winCount
+            }}
+          }}
+        }}
+        """
+        return self.execute_query(query)
+
     def fetch_constants(self) -> StratzCallResult:
         """Резервный запрос констант (герои + патчи), если Valve Datafeed недоступен."""
         query = """

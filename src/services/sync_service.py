@@ -9,8 +9,13 @@ from src.config import get_cache_ttl_minutes, get_stratz_token
 from src.database.db import DatabaseManager, utc_now_iso
 from src.services.asset_manager import AssetManager
 from src.models.domain import (
+    BuildItemStep,
+    BuildSkillStep,
+    BuildTalentChoice,
+    BuildTalentTier,
     Hero,
     HeroItemBuildRow,
+    HeroProBuild,
     MetaHeroRow,
     PatchInfo,
     PlayerHeroStat,
@@ -101,6 +106,155 @@ def compute_meta_rows_from_win_day(
 
     rows.sort(key=lambda r: (r.win_rate, r.match_count), reverse=True)
     return rows
+
+
+# Мелкие расходники/варды, которые относятся к старту/саппорту, а не к кор-линии билда
+BUILD_TIMELINE_EXCLUDE_SLUGS = {
+    "item_tango",
+    "item_tango_single",
+    "item_flask",
+    "item_clarity",
+    "item_enchanted_mango",
+    "item_faerie_fire",
+    "item_branches",
+    "item_ward_observer",
+    "item_ward_sentry",
+    "item_ward_dispenser",
+    "item_smoke_of_deceit",
+    "item_dust",
+    "item_tpscroll",
+    "item_blood_grenade",
+    "item_famango",
+    "item_great_famango",
+    "item_greater_famango",
+    "item_cheese",
+    "item_aegis",
+    "item_refresher_shard",
+    "item_magic_stick",
+    "item_boots",
+    "item_gauntlets",
+    "item_slippers",
+    "item_mantle",
+    "item_circlet",
+    "item_quelling_blade",
+    "item_ring_of_protection",
+    "item_sobi_mask",
+    "item_ring_of_regen",
+    "item_wind_lace",
+    "item_blight_stone",
+    "item_orb_of_venom",
+    "item_orb_of_frost",
+    "item_fluffy_hat",
+    "item_crown",
+    "item_gloves",
+    "item_chainmail",
+    "item_cloak",
+}
+
+BOOT_ITEM_IDS = {48, 50, 63, 180, 214, 220, 231, 931}  # BoT, Phase, Treads, Arcane, Tranq, BoT2, Greaves, Bearing
+
+
+def reconstruct_skill_order_1_to_10(
+    valve_abilities: list[dict],
+    min_level_rows: list[dict],
+    max_level_rows: list[dict],
+) -> list[BuildSkillStep]:
+    """
+    Восстанавливает порядок прокачки способностей с 1 по 10 уровень
+    из STRATZ abilityMinLevel + abilityMaxLevel и Valve herodata.
+    """
+    playable = [a for a in valve_abilities if not a.get("is_innate") and int(a.get("id") or 0) > 0]
+    if not playable:
+        return []
+
+    by_id = {int(a["id"]): a for a in playable}
+    ultimates = [a for a in playable if a.get("is_ultimate")]
+    basics = [a for a in playable if not a.get("is_ultimate")][:3]
+    if not basics:
+        basics = playable[:3]
+    ult_id = int(ultimates[0]["id"]) if ultimates else (int(playable[-1]["id"]) if len(playable) >= 4 else 0)
+    basic_ids = [int(a["id"]) for a in basics]
+
+    # 1. На каком уровне чаще всего впервые берут каждый базовый скилл (abilityMinLevel)
+    min_counts: dict[int, dict[int, int]] = defaultdict(lambda: defaultdict(int))
+    for r in min_level_rows:
+        aid = int(r.get("abilityId") or 0)
+        lvl = int(r.get("level") or 0)
+        mc = int(r.get("matchCount") or 0)
+        if aid in basic_ids and 1 <= lvl <= 10 and mc > 0:
+            min_counts[aid][lvl] += mc
+
+    first_lvl: dict[int, int] = {}
+    for idx, aid in enumerate(basic_ids):
+        if min_counts[aid]:
+            first_lvl[aid] = max(min_counts[aid].items(), key=lambda kv: kv[1])[0]
+        else:
+            first_lvl[aid] = idx + 1
+
+    # 2. Какой базовый скилл максят первым / вторым / третьим (abilityMaxLevel)
+    max_w_sum: dict[int, float] = defaultdict(float)
+    max_cnt: dict[int, int] = defaultdict(int)
+    lvl7_cnt: dict[int, int] = defaultdict(int)
+    for r in max_level_rows:
+        aid = int(r.get("abilityId") or 0)
+        lvl = int(r.get("level") or 0)
+        mc = int(r.get("matchCount") or 0)
+        if aid in basic_ids and 7 <= lvl <= 18 and mc > 0:
+            max_w_sum[aid] += lvl * mc
+            max_cnt[aid] += mc
+            if lvl == 7:
+                lvl7_cnt[aid] += mc
+
+    def _max_sort_key(aid: int) -> tuple[float, int, int]:
+        avg_lvl = (max_w_sum[aid] / max_cnt[aid]) if max_cnt[aid] > 0 else 15.0
+        return (avg_lvl, -lvl7_cnt[aid], first_lvl.get(aid, 9))
+
+    max_priority = sorted(basic_ids, key=_max_sort_key)
+
+    # 3. Симуляция правил прокачки Dota 2 (уровни 1..10)
+    ranks: dict[int, int] = {aid: 0 for aid in basic_ids}
+    steps: list[BuildSkillStep] = []
+
+    for lvl in range(1, 11):
+        chosen = 0
+        if lvl == 6 and ult_id > 0:
+            chosen = ult_id
+        else:
+            # Сначала проверяем, пора ли впервые открыть скилл на этом уровне
+            unopened = [
+                aid
+                for aid in basic_ids
+                if ranks[aid] == 0 and first_lvl.get(aid, 99) <= lvl
+            ]
+            if unopened:
+                unopened.sort(key=lambda a: (first_lvl.get(a, 99), max_priority.index(a)))
+                chosen = unopened[0]
+            else:
+                # Иначе качаем приоритетный скилл, доступный по правилу Dota 2 (rank r требует lvl >= 2*r - 1)
+                for aid in max_priority:
+                    next_r = ranks[aid] + 1
+                    if next_r <= 4 and lvl >= (2 * next_r - 1):
+                        chosen = aid
+                        break
+                if chosen == 0:
+                    # Если все открытые на капе по уровню — открываем оставшийся
+                    rem = [aid for aid in max_priority if ranks[aid] < 4]
+                    if rem:
+                        chosen = rem[0]
+
+        if chosen > 0:
+            if chosen in ranks:
+                ranks[chosen] += 1
+            meta = by_id.get(chosen) or {}
+            steps.append(
+                BuildSkillStep(
+                    level=lvl,
+                    ability_id=chosen,
+                    ability_name=str(meta.get("name") or f"Ability #{chosen}"),
+                    ability_slug=str(meta.get("slug") or ""),
+                )
+            )
+    return steps
 
 
 def compute_hero_item_builds(
@@ -444,6 +598,229 @@ class SyncService:
             message=f"Сборка предметов обновлена ({saved} предметов).",
             api_calls_made=1,
             meta_rows_updated=saved,
+        )
+
+    def sync_hero_pro_build(
+        self,
+        hero_id: int,
+        bracket_basic: str = "DIVINE_IMMORTAL",
+        position_id: str = "POSITION_2",
+    ) -> SyncReport:
+        """
+        Загружает полный 7k+ / Divine-Immortal билд героя ЗА 1 ОДИН запрос STRATZ + Valve herodata (0 квот):
+        стартовый закуп, раскачка 1–10 ур., билд предметов с таймингами и дерево талантов.
+        """
+        stratz = self._get_stratz_client()
+        op_name = f"heroStats.proBuild({hero_id},{bracket_basic},{position_id})"
+
+        # 1. Получаем способности и русские таланты героя из бесплатного Valve herodata (0 квот STRATZ)
+        valve_abilities: list[dict] = []
+        valve_talents: list[dict] = []
+        if hasattr(self.valve, "fetch_hero_abilities_and_talents"):
+            try:
+                valve_abilities, valve_talents, v_st, v_ms = self.valve.fetch_hero_abilities_and_talents(
+                    hero_id, language="russian"
+                )
+                self.db.log_api_call("VALVE", f"herodata({hero_id})", v_st, v_ms, cost_units=1)
+                # Докачиваем только 4–6 иконок способностей этого героя (0 квот STRATZ)
+                self.assets.download_ability_icons([a["slug"] for a in valve_abilities if a.get("slug")])
+            except Exception as exc:
+                self.db.log_api_call("VALVE", f"herodata({hero_id})", 0, 0, cost_units=1, error_message=str(exc))
+
+        # 2. Один комбинированный запрос к STRATZ
+        try:
+            res = stratz.fetch_hero_pro_build(
+                hero_id=hero_id,
+                bracket_basic=bracket_basic,
+                position_id=position_id,
+            )
+            self.db.log_api_call("STRATZ", op_name, res.status_code, res.duration_ms, cost_units=1)
+            self._save_rate_limit_headers(res.rate_limit_headers)
+        except StratzError as exc:
+            self.db.log_api_call("STRATZ", op_name, 0, 0, cost_units=1, error_message=str(exc))
+            return SyncReport(ok=False, message=str(exc), api_calls_made=1)
+        except Exception as exc:
+            self.db.log_api_call("STRATZ", op_name, 0, 0, cost_units=1, error_message=str(exc))
+            return SyncReport(ok=False, message=f"Сетевая ошибка STRATZ: {exc}", api_calls_made=1)
+
+        hs = res.data.get("heroStats") or {}
+        heroes_map = {h.hero_id: h for h in self.db.get_heroes()}
+        items_map = {it.item_id: it for it in self.db.get_items(include_recipes=False)}
+        hero_obj = heroes_map.get(hero_id)
+        hero_name = hero_obj.label if hero_obj else f"Hero #{hero_id}"
+        hero_internal = hero_obj.name if hero_obj else ""
+
+        # --- Винрейт и количество матчей ---
+        win_weeks = hs.get("winWeek") or []
+        total_mc = sum(int(w.get("matchCount") or 0) for w in win_weeks)
+        total_wc = sum(int(w.get("winCount") or 0) for w in win_weeks)
+        overall_wr = round((total_wc / total_mc) * 100.0, 1) if total_mc > 0 else 0.0
+
+        # --- Стартовые предметы (поддерживаем несколько веток через instance!) ---
+        raw_start = [
+            r
+            for r in (hs.get("itemStartingPurchase") or [])
+            if not r.get("wasGiven") and int(r.get("itemId") or 0) not in (0, 46)
+        ]
+        starting_items: list[BuildItemStep] = []
+        if raw_start:
+            raw_start.sort(key=lambda r: int(r.get("matchCount") or 0), reverse=True)
+            top_start_mc = max(1, int(raw_start[0].get("matchCount") or 1))
+            for r in raw_start:
+                iid = int(r.get("itemId") or 0)
+                mc = int(r.get("matchCount") or 0)
+                wc = int(r.get("winCount") or 0)
+                it_obj = items_map.get(iid)
+                if not it_obj or mc < top_start_mc * 0.22:
+                    continue
+                starting_items.append(
+                    BuildItemStep(
+                        item_id=iid,
+                        item_name=it_obj.label,
+                        item_internal_name=it_obj.name,
+                        avg_minute=0,
+                        match_count=mc,
+                        win_rate=round((wc / mc) * 100.0, 1) if mc > 0 else 0.0,
+                    )
+                )
+                if len(starting_items) >= 7:
+                    break
+            # Сортируем стартовые для красоты: одинаковые (ветки) стоят рядом
+            starting_items.sort(key=lambda x: (-sum(1 for y in starting_items if y.item_id == x.item_id), -x.match_count, x.item_id))
+
+        # --- Раскачка способностей (1..10 ур.) ---
+        skill_order = reconstruct_skill_order_1_to_10(
+            valve_abilities=valve_abilities,
+            min_level_rows=hs.get("abilityMinLevel") or [],
+            max_level_rows=hs.get("abilityMaxLevel") or [],
+        )
+
+        # --- Билд предметов с таймингами (сапог + кор-предметы по минутам) ---
+        boot_steps: list[BuildItemStep] = []
+        for b in hs.get("itemBootPurchase") or []:
+            iid = int(b.get("itemId") or 0)
+            mc = int(b.get("matchCount") or 0)
+            wc = int(b.get("winCount") or 0)
+            t_sec_sum = float(b.get("time") or 0.0)
+            it_obj = items_map.get(iid)
+            if not it_obj or mc <= 0 or iid == 29:  # пропускаем голый Brown Boots
+                continue
+            avg_min = max(1, int(round((t_sec_sum / mc) / 60.0)))
+            boot_steps.append(
+                BuildItemStep(
+                    item_id=iid,
+                    item_name=it_obj.label,
+                    item_internal_name=it_obj.name,
+                    avg_minute=avg_min,
+                    match_count=mc,
+                    win_rate=round((wc / mc) * 100.0, 1),
+                )
+            )
+        boot_steps.sort(key=lambda x: x.match_count, reverse=True)
+        best_boot = boot_steps[0] if boot_steps else None
+
+        full_rows = compute_hero_item_builds(
+            hs.get("itemFullPurchase") or [],
+            hero_id=hero_id,
+            bracket_id=bracket_basic,
+            position_id=position_id,
+        )
+        filtered_items: list[BuildItemStep] = []
+        seen_ids: set[int] = set()
+        if best_boot:
+            seen_ids.add(best_boot.item_id)
+
+        for r in full_rows:
+            it_obj = items_map.get(r.item_id)
+            if not it_obj or it_obj.name in BUILD_TIMELINE_EXCLUDE_SLUGS:
+                continue
+            if r.item_id in BOOT_ITEM_IDS and best_boot is not None:
+                # Оставляем только самый популярный апгрейд сапога в основном билде
+                continue
+            if r.item_id in seen_ids:
+                continue
+            seen_ids.add(r.item_id)
+            filtered_items.append(
+                BuildItemStep(
+                    item_id=r.item_id,
+                    item_name=it_obj.label,
+                    item_internal_name=it_obj.name,
+                    avg_minute=max(1, int(round(r.avg_minute))),
+                    match_count=r.match_count,
+                    win_rate=round(r.win_rate, 1),
+                )
+            )
+
+        core_pool = ([best_boot] if best_boot else []) + filtered_items[:8]
+        core_items = sorted(core_pool, key=lambda x: (x.avg_minute, -x.match_count))
+        situational_items = filtered_items[8:18]
+
+        # --- Таланты (10 / 15 / 20 / 25) ---
+        tal_stats = {
+            int(r.get("abilityId") or 0): (int(r.get("matchCount") or 0), int(r.get("winCount") or 0))
+            for r in (hs.get("talent") or [])
+        }
+        talents: list[BuildTalentTier] = []
+        levels = (10, 15, 20, 25)
+        for pair_idx, lvl in enumerate(levels):
+            idx0 = pair_idx * 2
+            idx1 = idx0 + 1
+            if idx1 >= len(valve_talents):
+                break
+            # В Valve herodata пара [idx0, idx1] = [правый, левый] -> показываем слева idx1, справа idx0
+            t_left = valve_talents[idx1]
+            t_right = valve_talents[idx0]
+            l_mc, l_wc = tal_stats.get(int(t_left["id"]), (0, 0))
+            r_mc, r_wc = tal_stats.get(int(t_right["id"]), (0, 0))
+            pair_tot = max(1, l_mc + r_mc)
+            l_pick = round((l_mc / pair_tot) * 100.0, 1)
+            r_pick = round((r_mc / pair_tot) * 100.0, 1)
+            l_wr = round((l_wc / l_mc) * 100.0, 1) if l_mc > 0 else 0.0
+            r_wr = round((r_wc / r_mc) * 100.0, 1) if r_mc > 0 else 0.0
+
+            talents.append(
+                BuildTalentTier(
+                    level=lvl,
+                    left=BuildTalentChoice(
+                        ability_id=int(t_left["id"]),
+                        label=str(t_left["label"]),
+                        match_count=l_mc,
+                        win_rate=l_wr,
+                        pick_pct=l_pick,
+                        is_recommended=(l_mc >= r_mc and l_mc > 0),
+                    ),
+                    right=BuildTalentChoice(
+                        ability_id=int(t_right["id"]),
+                        label=str(t_right["label"]),
+                        match_count=r_mc,
+                        win_rate=r_wr,
+                        pick_pct=r_pick,
+                        is_recommended=(r_mc > l_mc and r_mc > 0),
+                    ),
+                )
+            )
+
+        build = HeroProBuild(
+            hero_id=hero_id,
+            hero_name=hero_name,
+            hero_internal_name=hero_internal,
+            bracket_basic=bracket_basic,
+            position_id=position_id,
+            match_count=total_mc,
+            win_rate=overall_wr,
+            starting_items=starting_items,
+            skill_order=skill_order,
+            core_items=core_items,
+            situational_items=situational_items,
+            talents=talents,
+            updated_at=utc_now_iso(),
+        )
+        self.db.save_hero_pro_build(build)
+        return SyncReport(
+            ok=True,
+            message=f"Билд 7k+ загружен: {hero_name} ({position_id}, {total_mc:,} матчей).".replace(",", " "),
+            api_calls_made=1,
+            meta_rows_updated=len(core_items),
         )
 
     def sync_team(self, game_mode: str = "ALL_PICK_RANKED") -> SyncReport:

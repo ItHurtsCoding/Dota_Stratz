@@ -207,3 +207,55 @@ class TeamMatch:
     nw_leads: list[int] = field(default_factory=list)
     xp_leads: list[int] = field(default_factory=list)
     xp_lead_end: int | None = None
+
+
+@dataclass
+class BuildItemStep:
+    item_id: int
+    item_name: str
+    item_internal_name: str
+    avg_minute: int
+    match_count: int
+    win_rate: float
+
+
+@dataclass
+class BuildSkillStep:
+    level: int
+    ability_id: int
+    ability_name: str
+    ability_slug: str
+
+
+@dataclass
+class BuildTalentChoice:
+    ability_id: int
+    label: str
+    match_count: int
+    win_rate: float
+    pick_pct: float
+    is_recommended: bool = False
+
+
+@dataclass
+class BuildTalentTier:
+    level: int  # 10, 15, 20, 25
+    left: BuildTalentChoice
+    right: BuildTalentChoice
+
+
+@dataclass
+class HeroProBuild:
+    hero_id: int
+    hero_name: str
+    hero_internal_name: str
+    bracket_basic: str
+    position_id: str
+    match_count: int
+    win_rate: float
+    starting_items: list[BuildItemStep] = field(default_factory=list)
+    skill_order: list[BuildSkillStep] = field(default_factory=list)
+    core_items: list[BuildItemStep] = field(default_factory=list)
+    situational_items: list[BuildItemStep] = field(default_factory=list)
+    talents: list[BuildTalentTier] = field(default_factory=list)
+    updated_at: str = ""

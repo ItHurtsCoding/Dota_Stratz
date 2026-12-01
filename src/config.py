@@ -8,7 +8,7 @@ from pathlib import Path
 from dotenv import load_dotenv, set_key
 
 # Версия приложения (с каждым новым изменением +0.0.1; после 1.0.10 -> 1.1.0)
-APP_VERSION = "1.0.5"
+APP_VERSION = "1.0.6"
 
 # Корневая директория проекта (E:\stratz)
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -21,10 +21,11 @@ ENV_PATH = PROJECT_ROOT / ".env"
 # Загружаем переменные окружения из .env (если существует)
 load_dotenv(dotenv_path=ENV_PATH, override=False)
 
-# Локальное хранилище иконок героев, предметов, аватаров и иконки приложения (E:\stratz\images)
+# Локальное хранилище иконок героев, предметов, способностей, аватаров и иконки приложения (E:\stratz\images)
 IMAGES_DIR = Path(os.getenv("IMAGES_DIR", str(PROJECT_ROOT / "images")))
 HERO_IMAGES_DIR = IMAGES_DIR / "heroes"
 ITEM_IMAGES_DIR = IMAGES_DIR / "items"
+ABILITY_IMAGES_DIR = IMAGES_DIR / "abilities"
 AVATAR_IMAGES_DIR = IMAGES_DIR / "avatars"
 APP_ICON_ICO = IMAGES_DIR / "app_icon.ico"
 APP_ICON_PNG = IMAGES_DIR / "app_icon.png"
@@ -33,6 +34,7 @@ STRATZ_GRAPHQL_URL = "https://api.stratz.com/graphql"
 STRATZ_USER_AGENT = "STRATZ_API"
 
 VALVE_HEROLIST_URL = "https://www.dota2.com/datafeed/herolist"
+VALVE_HERODATA_URL = "https://www.dota2.com/datafeed/herodata"
 VALVE_ITEMLIST_URL = "https://www.dota2.com/datafeed/itemlist"
 VALVE_PATCHNOTES_LIST_URL = "https://www.dota2.com/datafeed/patchnoteslist"
 
@@ -43,6 +45,10 @@ HERO_ICON_URLS: tuple[str, ...] = (
 ITEM_ICON_URLS: tuple[str, ...] = (
     "https://cdn.fastly.steamstatic.com/apps/dota2/images/dota_react/items/{slug}.png",
     "https://cdn.stratz.com/images/dota2/items/{slug}.png",
+)
+ABILITY_ICON_URLS: tuple[str, ...] = (
+    "https://cdn.fastly.steamstatic.com/apps/dota2/images/dota_react/abilities/{slug}.png",
+    "https://cdn.stratz.com/images/dota2/abilities/{slug}.png",
 )
 
 # Реальные лимиты Default Token STRATZ (подтверждены по заголовкам X-RateLimit-Limit-*)

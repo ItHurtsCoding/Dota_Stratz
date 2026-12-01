@@ -8,6 +8,7 @@ data/*.db-wal
 data/*.db-shm
 images/heroes/
 images/items/
+images/abilities/
 images/avatars/
 *.lnk
 .pytest_cache/

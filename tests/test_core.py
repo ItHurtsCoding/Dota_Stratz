@@ -21,6 +21,7 @@ from src.services.sync_service import (
     compute_hero_item_builds,
     compute_meta_rows_from_win_day,
     normalize_lane_outcome,
+    reconstruct_skill_order_1_to_10,
 )
 
 
@@ -307,6 +308,28 @@ def test_match_verdict_and_lanes() -> None:
     assert tag3 == "Камбэк"
 
 
+def test_reconstruct_skill_order_1_to_10() -> None:
+    abilities = [
+        {"id": 5023, "slug": "earthshaker_fissure", "name": "Fissure", "is_ultimate": False, "is_innate": False},
+        {"id": 5024, "slug": "earthshaker_enchant_totem", "name": "Enchant Totem", "is_ultimate": False, "is_innate": False},
+        {"id": 5025, "slug": "earthshaker_aftershock", "name": "Aftershock", "is_ultimate": False, "is_innate": False},
+        {"id": 5026, "slug": "earthshaker_echo_slam", "name": "Echo Slam", "is_ultimate": True, "is_innate": False},
+    ]
+    min_rows = [
+        {"abilityId": 5024, "level": 1, "matchCount": 9000},
+        {"abilityId": 5025, "level": 2, "matchCount": 8500},
+        {"abilityId": 5023, "level": 4, "matchCount": 7000},
+    ]
+    max_rows = [
+        {"abilityId": 5025, "level": 7, "matchCount": 8000},
+        {"abilityId": 5024, "level": 10, "matchCount": 7500},
+        {"abilityId": 5023, "level": 14, "matchCount": 5000},
+    ]
+    steps = reconstruct_skill_order_1_to_10(abilities, min_rows, max_rows)
+    assert len(steps) == 10
+    assert [s.ability_id for s in steps] == [5024, 5025, 5025, 5023, 5025, 5026, 5025, 5024, 5024, 5024]
+
+
 def test_gui_headless_smoke(tmp_path: Path) -> None:
     os.environ["QT_QPA_PLATFORM"] = "offscreen"
     os.environ["AUTO_SYNC_ON_STARTUP"] = "false"
@@ -335,8 +358,8 @@ def test_gui_headless_smoke(tmp_path: Path) -> None:
     assert win.team_page.heroes_table.rowCount() == 2
     assert win.matches_page.table.rowCount() == 1
 
-    # Переключение вкладок и режимов не ломает UI
-    for idx in range(5):
+    # Переключение всех 6 вкладок и режимов не ломает UI
+    for idx in range(6):
         win._switch_page(idx)
     idx_sd = win.mode_combo.findData("SINGLE_DRAFT")
     win.mode_combo.setCurrentIndex(idx_sd)

@@ -10,8 +10,13 @@ from typing import Iterator
 from src.config import DB_PATH
 from src.models.domain import (
     ApiUsageSummary,
+    BuildItemStep,
+    BuildSkillStep,
+    BuildTalentChoice,
+    BuildTalentTier,
     Hero,
     HeroItemBuildRow,
+    HeroProBuild,
     Item,
     MetaHeroRow,
     PatchInfo,
@@ -224,6 +229,15 @@ class DatabaseManager:
                     item_ids_csv TEXT NOT NULL DEFAULT '',
                     PRIMARY KEY (match_id, steam_account_id, hero_id),
                     FOREIGN KEY (match_id) REFERENCES team_matches (match_id) ON DELETE CASCADE
+                );
+
+                CREATE TABLE IF NOT EXISTS hero_pro_builds (
+                    hero_id INTEGER NOT NULL,
+                    bracket_basic TEXT NOT NULL,
+                    position_id TEXT NOT NULL,
+                    payload_json TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    PRIMARY KEY (hero_id, bracket_basic, position_id)
                 );
                 """
             )
@@ -1364,6 +1378,88 @@ class DatabaseManager:
                 )
             )
         return result
+
+    # ------------------------------------------------------------------
+    # Hero Pro Builds (7k+ / Divine-Immortal кэш)
+    # ------------------------------------------------------------------
+    def save_hero_pro_build(self, build: HeroProBuild) -> None:
+        now = utc_now_iso()
+        payload = {
+            "hero_id": build.hero_id,
+            "hero_name": build.hero_name,
+            "hero_internal_name": build.hero_internal_name,
+            "bracket_basic": build.bracket_basic,
+            "position_id": build.position_id,
+            "match_count": build.match_count,
+            "win_rate": build.win_rate,
+            "starting_items": [vars(x) for x in build.starting_items],
+            "skill_order": [vars(x) for x in build.skill_order],
+            "core_items": [vars(x) for x in build.core_items],
+            "situational_items": [vars(x) for x in build.situational_items],
+            "talents": [
+                {"level": t.level, "left": vars(t.left), "right": vars(t.right)}
+                for t in build.talents
+            ],
+        }
+        with self.connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO hero_pro_builds (hero_id, bracket_basic, position_id, payload_json, updated_at)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(hero_id, bracket_basic, position_id) DO UPDATE SET
+                    payload_json = excluded.payload_json,
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    build.hero_id,
+                    build.bracket_basic,
+                    build.position_id,
+                    json.dumps(payload, ensure_ascii=False),
+                    now,
+                ),
+            )
+
+    def get_hero_pro_build(
+        self, hero_id: int, bracket_basic: str = "DIVINE_IMMORTAL", position_id: str = "POSITION_2"
+    ) -> HeroProBuild | None:
+        with self.connect() as conn:
+            row = conn.execute(
+                """
+                SELECT payload_json, updated_at
+                FROM hero_pro_builds
+                WHERE hero_id = ? AND bracket_basic = ? AND position_id = ?
+                """,
+                (int(hero_id), bracket_basic, position_id),
+            ).fetchone()
+        if not row:
+            return None
+        try:
+            d = json.loads(row["payload_json"])
+        except Exception:
+            return None
+
+        return HeroProBuild(
+            hero_id=int(d["hero_id"]),
+            hero_name=str(d.get("hero_name") or ""),
+            hero_internal_name=str(d.get("hero_internal_name") or ""),
+            bracket_basic=str(d.get("bracket_basic") or bracket_basic),
+            position_id=str(d.get("position_id") or position_id),
+            match_count=int(d.get("match_count") or 0),
+            win_rate=float(d.get("win_rate") or 0.0),
+            starting_items=[BuildItemStep(**x) for x in d.get("starting_items") or []],
+            skill_order=[BuildSkillStep(**x) for x in d.get("skill_order") or []],
+            core_items=[BuildItemStep(**x) for x in d.get("core_items") or []],
+            situational_items=[BuildItemStep(**x) for x in d.get("situational_items") or []],
+            talents=[
+                BuildTalentTier(
+                    level=int(t["level"]),
+                    left=BuildTalentChoice(**t["left"]),
+                    right=BuildTalentChoice(**t["right"]),
+                )
+                for t in d.get("talents") or []
+            ],
+            updated_at=str(row["updated_at"] or ""),
+        )
 
     # ------------------------------------------------------------------
     # API Usage & Token Quota Logging

@@ -54,6 +54,12 @@ class SyncWorker(QThread):
                     bracket_id=self.bracket_id,
                     position_id=self.position_id,
                 )
+            elif self.mode == "pro_build":
+                report = self.sync_service.sync_hero_pro_build(
+                    hero_id=self.hero_id,
+                    bracket_basic=self.bracket_id,
+                    position_id=self.position_id,
+                )
             elif self.mode == "assets":
                 assets = self.asset_manager or AssetManager()
                 heroes = self.sync_service.db.get_heroes()
