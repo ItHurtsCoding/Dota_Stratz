@@ -142,6 +142,10 @@ class DraftEvaluation:
     meta_notes: list[str] = field(default_factory=list)
     stage_stats: list[DraftStageStat] = field(default_factory=list)
     stage_summary: str = ""
+    pure_draft_score: int = 0          # 0..100 — оценка чистого драфта БЕЗ учёта личного опыта игроков
+    pure_draft_label: str = ""         # Хороший / Нормальный / Плохой
+    pure_draft_level: str = "normal"   # good | normal | bad
+    pure_draft_summary: str = ""       # Краткая выжимка для ненавязчивого уголка
     pick_reports: list[DraftPickReport] = field(default_factory=list)
     missing_matchup_heroes: list[int] = field(default_factory=list)
 
@@ -610,6 +614,32 @@ def evaluate_team_draft(
         total_score = min(total_score, 32)
     total_score = max(5, min(100, total_score))
 
+    # 7.5. Оценка «чистого» драфта БЕЗ учёта личного опыта игроков (перенормированные веса: 38.5% роли + 38.5% синергия + 23% мета)
+    pure_base = (role_fit_score * 0.25 + synergy_score * 0.25 + meta_score * 0.15) / 0.65
+    pure_score = int(round(pure_base - offrole_penalty))
+    if terrible_role_count >= 2:
+        pure_score = min(pure_score, 36)
+    elif terrible_role_count == 1:
+        pure_cap = 50 if extreme_offrole_count >= 1 else 57
+        pure_score = min(pure_score, pure_cap)
+    if len(picked_set) < len(picked_ids):
+        pure_score = min(pure_score, 32)
+    pure_score = max(5, min(100, pure_score))
+
+    if pure_score >= 68 and terrible_role_count == 0:
+        pure_label = "Хороший"
+        pure_level = "good"
+    elif pure_score >= 50:
+        pure_label = "Нормальный"
+        pure_level = "normal"
+    else:
+        pure_label = "Плохой"
+        pure_level = "bad"
+    pure_summary = (
+        f"Чистый драфт (без пула): {pure_score}/100 · {pure_label} "
+        f"(роли {role_fit_score} · синергия {synergy_score} · мета {meta_score})"
+    )
+
     if total_score >= 68 and terrible_role_count == 0:
         verdict_label = "ХОРОШИЙ ДРАФТ"
         verdict_level = "good"
@@ -654,6 +684,10 @@ def evaluate_team_draft(
         meta_notes=meta_notes,
         stage_stats=stage_stats,
         stage_summary=stage_summary,
+        pure_draft_score=pure_score,
+        pure_draft_label=pure_label,
+        pure_draft_level=pure_level,
+        pure_draft_summary=pure_summary,
         pick_reports=pick_reports,
         missing_matchup_heroes=missing_mu,
     )

@@ -621,6 +621,9 @@ def test_draft_push_warning_and_stage_curves(tmp_path: Path) -> None:
     assert any("Phantom Assassin" in w and "Tower Damage" in w for w in pa_ev.warnings)
     assert not any("Слабый урон по вышкам" in c for c in pa_ev.cons)
     assert [s.label for s in pa_ev.stage_stats] == ["Laning", "Early game", "Mid game", "Late game", "End game"]
+    # При 0 личных играх pure_draft_score (без пула) должен быть существенно выше общего score
+    assert pa_ev.pure_draft_score > pa_ev.score + 15
+    assert pa_ev.pure_draft_label in ("Хороший", "Нормальный", "Плохой")
 
     # 2. Жадный лейт-драфт: проседает Laning, пик в End game
     late_ev = evaluate_team_draft(

@@ -736,13 +736,36 @@ class DraftSimulatorPage(QWidget):
 
         left_col.addStretch(1)
 
-        # Правая часть: Объяснение (Плюсы / Риски / Мета)
+        # Правая часть: Объяснение (Плюсы / Риски / Мета) + ненавязчивый уголок «Без учёта пула»
         right_col = QVBoxLayout()
         right_col.setSpacing(8)
 
+        exp_hdr_row = QHBoxLayout()
+        exp_hdr_row.setSpacing(8)
         exp_title = QLabel("Почему драфт оценён именно так")
         exp_title.setObjectName("SectionTitle")
-        right_col.addWidget(exp_title)
+
+        pure_col = (
+            "#56e37a" if ev.pure_draft_level == "good"
+            else ("#f0b429" if ev.pure_draft_level == "normal" else "#ff7b7b")
+        )
+        pure_lbl = QLabel(
+            f"<span style='color:#6e7e94;'>Без учёта пула:</span> "
+            f"<span style='color:{pure_col}; font-weight:700;'>{ev.pure_draft_score}/100 · {ev.pure_draft_label}</span>"
+        )
+        pure_lbl.setTextFormat(Qt.TextFormat.RichText)
+        pure_lbl.setStyleSheet(
+            "background-color: rgba(16, 22, 31, 0.72); border: 1px solid #1f2b3a; "
+            "border-radius: 5px; padding: 3px 9px; font-size: 10.5px;"
+        )
+        pure_lbl.setToolTip(
+            f"{ev.pure_draft_summary}\n"
+            "Оценивает драфт «по бумаге» без личного опыта игроков: роли 38.5% + синергия/баланс 38.5% + мета 23%."
+        )
+        exp_hdr_row.addWidget(exp_title)
+        exp_hdr_row.addStretch(1)
+        exp_hdr_row.addWidget(pure_lbl)
+        right_col.addLayout(exp_hdr_row)
 
         if ev.pros:
             p_hdr = QLabel("Сильные стороны (наши герои и игроки)")
