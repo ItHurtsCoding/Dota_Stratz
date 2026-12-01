@@ -207,6 +207,10 @@ class TeamMatch:
     nw_leads: list[int] = field(default_factory=list)
     xp_leads: list[int] = field(default_factory=list)
     xp_lead_end: int | None = None
+    win_rates: list[float] = field(default_factory=list)        # Поминутный шанс победы нашей команды (0..100%)
+    our_kills_by_min: list[int] = field(default_factory=list)   # Убийства нашей команды по минутам
+    enemy_kills_by_min: list[int] = field(default_factory=list) # Убийства врагов по минутам
+    events: list[dict] = field(default_factory=list)            # Ключевые события: FIRST_BLOOD, TOWER, BARRACKS, TEAMFIGHT, SWING
 
 
 @dataclass

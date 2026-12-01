@@ -192,6 +192,10 @@ class DatabaseManager:
                     xp_lead_end INTEGER,
                     nw_leads_json TEXT NOT NULL DEFAULT '[]',
                     xp_leads_json TEXT NOT NULL DEFAULT '[]',
+                    win_rates_json TEXT NOT NULL DEFAULT '[]',
+                    our_kills_json TEXT NOT NULL DEFAULT '[]',
+                    enemy_kills_json TEXT NOT NULL DEFAULT '[]',
+                    events_json TEXT NOT NULL DEFAULT '[]',
                     top_lane TEXT NOT NULL DEFAULT 'UNKNOWN',
                     mid_lane TEXT NOT NULL DEFAULT 'UNKNOWN',
                     bot_lane TEXT NOT NULL DEFAULT 'UNKNOWN',
@@ -288,6 +292,14 @@ class DatabaseManager:
                 conn.execute("ALTER TABLE team_matches ADD COLUMN nw_leads_json TEXT NOT NULL DEFAULT '[]'")
             if "xp_leads_json" not in tm_cols:
                 conn.execute("ALTER TABLE team_matches ADD COLUMN xp_leads_json TEXT NOT NULL DEFAULT '[]'")
+            if "win_rates_json" not in tm_cols:
+                conn.execute("ALTER TABLE team_matches ADD COLUMN win_rates_json TEXT NOT NULL DEFAULT '[]'")
+            if "our_kills_json" not in tm_cols:
+                conn.execute("ALTER TABLE team_matches ADD COLUMN our_kills_json TEXT NOT NULL DEFAULT '[]'")
+            if "enemy_kills_json" not in tm_cols:
+                conn.execute("ALTER TABLE team_matches ADD COLUMN enemy_kills_json TEXT NOT NULL DEFAULT '[]'")
+            if "events_json" not in tm_cols:
+                conn.execute("ALTER TABLE team_matches ADD COLUMN events_json TEXT NOT NULL DEFAULT '[]'")
 
             # Безопасная миграция team_match_players (хранение всех 10 игроков без FK на team_members)
             tmp_cols = {
@@ -1125,10 +1137,11 @@ class DatabaseManager:
                         match_id, start_timestamp, duration_seconds, game_mode, actual_rank,
                         team_is_radiant, is_victory, is_parsed, draft_wr_pct,
                         nw_lead_10m, nw_lead_end, xp_lead_end, nw_leads_json, xp_leads_json,
+                        win_rates_json, our_kills_json, enemy_kills_json, events_json,
                         top_lane, mid_lane, bot_lane,
                         verdict_tag, verdict_reason, avg_imp, updated_at
                     )
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(match_id) DO UPDATE SET
                         duration_seconds = excluded.duration_seconds,
                         game_mode = excluded.game_mode,
@@ -1142,6 +1155,10 @@ class DatabaseManager:
                         xp_lead_end = excluded.xp_lead_end,
                         nw_leads_json = excluded.nw_leads_json,
                         xp_leads_json = excluded.xp_leads_json,
+                        win_rates_json = excluded.win_rates_json,
+                        our_kills_json = excluded.our_kills_json,
+                        enemy_kills_json = excluded.enemy_kills_json,
+                        events_json = excluded.events_json,
                         top_lane = excluded.top_lane,
                         mid_lane = excluded.mid_lane,
                         bot_lane = excluded.bot_lane,
@@ -1165,6 +1182,10 @@ class DatabaseManager:
                         m.xp_lead_end,
                         json.dumps(m.nw_leads),
                         json.dumps(m.xp_leads),
+                        json.dumps(m.win_rates),
+                        json.dumps(m.our_kills_by_min),
+                        json.dumps(m.enemy_kills_by_min),
+                        json.dumps(m.events, ensure_ascii=False),
                         m.top_lane,
                         m.mid_lane,
                         m.bot_lane,
@@ -1367,6 +1388,24 @@ class DatabaseManager:
                 xp_leads = [int(x) for x in json.loads(mr["xp_leads_json"] or "[]")]
             except Exception:
                 xp_leads = []
+            try:
+                win_rates = [float(x) for x in json.loads(mr["win_rates_json"] or "[]")]
+            except Exception:
+                win_rates = []
+            try:
+                our_kills = [int(x) for x in json.loads(mr["our_kills_json"] or "[]")]
+            except Exception:
+                our_kills = []
+            try:
+                enemy_kills = [int(x) for x in json.loads(mr["enemy_kills_json"] or "[]")]
+            except Exception:
+                enemy_kills = []
+            try:
+                events = json.loads(mr["events_json"] or "[]")
+                if not isinstance(events, list):
+                    events = []
+            except Exception:
+                events = []
 
             # Сортируем наших игроков по слоту команды (Pos 1 -> Pos 5) для столбца "Кто играл?"
             our_list = our_players_by_match.get(mid, [])
@@ -1386,6 +1425,10 @@ class DatabaseManager:
                     xp_lead_end=int(mr["xp_lead_end"]) if mr["xp_lead_end"] is not None else None,
                     nw_leads=nw_leads,
                     xp_leads=xp_leads,
+                    win_rates=win_rates,
+                    our_kills_by_min=our_kills,
+                    enemy_kills_by_min=enemy_kills,
+                    events=events,
                     top_lane=str(mr["top_lane"] or "UNKNOWN"),
                     mid_lane=str(mr["mid_lane"] or "UNKNOWN"),
                     bot_lane=str(mr["bot_lane"] or "UNKNOWN"),

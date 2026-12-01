@@ -236,9 +236,18 @@ class StratzClient:
               topLaneOutcome
               midLaneOutcome
               bottomLaneOutcome
+              firstBloodTime
               winRates
               radiantNetworthLeads
               radiantExperienceLeads
+              radiantKills
+              direKills
+              towerDeaths {{
+                time
+                npcId
+                isRadiant
+                attacker
+              }}
               players {{
                 steamAccountId
                 steamAccount {{

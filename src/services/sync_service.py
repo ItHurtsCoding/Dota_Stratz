@@ -469,6 +469,155 @@ LANE_SCORE_MAP: dict[str, int] = {
     "UNKNOWN": 0,
 }
 
+# STRATZ constants.npcs IDs для башен, казарм и трона
+BUILDING_NPC_META: dict[int, tuple[str, str]] = {
+    16: ("TOWER", "T1 Топ"),
+    17: ("TOWER", "T1 Мид"),
+    18: ("TOWER", "T1 Бот"),
+    19: ("TOWER", "T2 Топ"),
+    20: ("TOWER", "T2 Мид"),
+    21: ("TOWER", "T2 Бот"),
+    22: ("TOWER", "T3 Топ"),
+    23: ("TOWER", "T3 Мид"),
+    24: ("TOWER", "T3 Бот"),
+    25: ("TOWER", "T4"),
+    26: ("TOWER", "T1 Топ"),
+    27: ("TOWER", "T1 Мид"),
+    28: ("TOWER", "T1 Бот"),
+    29: ("TOWER", "T2 Топ"),
+    30: ("TOWER", "T2 Мид"),
+    31: ("TOWER", "T2 Бот"),
+    32: ("TOWER", "T3 Топ"),
+    33: ("TOWER", "T3 Мид"),
+    34: ("TOWER", "T3 Бот"),
+    35: ("TOWER", "T4"),
+    38: ("BARRACKS", "Казармы ближ. Топ"),
+    39: ("BARRACKS", "Казармы ближ. Мид"),
+    40: ("BARRACKS", "Казармы ближ. Бот"),
+    41: ("BARRACKS", "Казармы дальн. Топ"),
+    42: ("BARRACKS", "Казармы дальн. Мид"),
+    43: ("BARRACKS", "Казармы дальн. Бот"),
+    44: ("BARRACKS", "Казармы ближ. Топ"),
+    45: ("BARRACKS", "Казармы ближ. Мид"),
+    46: ("BARRACKS", "Казармы ближ. Бот"),
+    47: ("BARRACKS", "Казармы дальн. Топ"),
+    48: ("BARRACKS", "Казармы дальн. Мид"),
+    49: ("BARRACKS", "Казармы дальн. Бот"),
+    50: ("ANCIENT", "Трон"),
+    51: ("ANCIENT", "Трон"),
+}
+
+
+def extract_match_events(
+    team_is_radiant: bool,
+    first_blood_time: int | None,
+    tower_deaths: list[dict],
+    our_kills_by_min: list[int],
+    enemy_kills_by_min: list[int],
+    nw_leads: list[int],
+) -> list[dict]:
+    """
+    Собирает ключевые события матча для интерактивного графика NW/XP:
+    - FIRST_BLOOD: первая кровь
+    - TOWER / BARRACKS: падение башен и казарм (is_ours=True если разрушили мы)
+    - TEAMFIGHT: крупные драки (>=3 убийств за минуту или резкий разворот NW >=3.5k)
+    """
+    events: list[dict] = []
+
+    if first_blood_time is not None and int(first_blood_time) > 0:
+        fb_sec = int(first_blood_time)
+        events.append(
+            {
+                "time": fb_sec,
+                "minute": max(0, fb_sec // 60),
+                "kind": "FIRST_BLOOD",
+                "is_ours": None,
+                "label": "Первая кровь",
+                "detail": f"{fb_sec // 60:02d}:{fb_sec % 60:02d}",
+            }
+        )
+
+    for td in tower_deaths or []:
+        t_sec = int(td.get("time") or 0)
+        npc_id = int(td.get("npcId") or 0)
+        if t_sec <= 0 or npc_id not in BUILDING_NPC_META:
+            continue
+        kind, b_name = BUILDING_NPC_META[npc_id]
+        if kind == "ANCIENT":
+            continue
+        building_is_radiant = bool(td.get("isRadiant"))
+        # Если упала вражеская башня — это наше событие (is_ours=True)
+        is_ours = (not building_is_radiant) if team_is_radiant else building_is_radiant
+        verb = "Взята" if (kind == "TOWER" and is_ours) else (
+            "Потеряна" if (kind == "TOWER" and not is_ours) else (
+                "Снесены" if is_ours else "Потеряны"
+            )
+        )
+        events.append(
+            {
+                "time": t_sec,
+                "minute": max(0, t_sec // 60),
+                "kind": kind,
+                "is_ours": is_ours,
+                "label": f"{verb} {b_name}",
+                "detail": f"{t_sec // 60:02d}:{t_sec % 60:02d}",
+            }
+        )
+
+    # Крупные драки и перевороты экономики по минутам
+    n_mins = max(len(our_kills_by_min), len(enemy_kills_by_min), len(nw_leads))
+    last_fight_min = -10
+    for minute in range(1, n_mins):
+        ok = our_kills_by_min[minute] if minute < len(our_kills_by_min) else 0
+        ek = enemy_kills_by_min[minute] if minute < len(enemy_kills_by_min) else 0
+        nw_delta = (nw_leads[minute] - nw_leads[minute - 1]) if minute < len(nw_leads) else 0
+
+        big_our_fight = ok >= 3 and (ok - ek) >= 2
+        big_enemy_fight = ek >= 3 and (ek - ok) >= 2
+        big_swing = abs(nw_delta) >= 3500 and minute >= 8
+
+        if (big_our_fight or big_enemy_fight or big_swing) and (minute - last_fight_min >= 2):
+            if big_our_fight or (big_swing and nw_delta > 0 and not big_enemy_fight):
+                is_ours = True
+                parts = []
+                if ok >= 2:
+                    parts.append(f"+{ok} килл.")
+                if abs(nw_delta) >= 1500:
+                    parts.append(f"{nw_delta / 1000.0:+.1f}k NW")
+                lbl = "Удачная драка" if ok >= 3 else "Рывок по золоту"
+                events.append(
+                    {
+                        "time": minute * 60,
+                        "minute": minute,
+                        "kind": "TEAMFIGHT",
+                        "is_ours": True,
+                        "label": f"{lbl} ({', '.join(parts)})" if parts else lbl,
+                        "detail": f"{minute:02d}:00",
+                    }
+                )
+                last_fight_min = minute
+            elif big_enemy_fight or (big_swing and nw_delta < 0):
+                parts = []
+                if ek >= 2:
+                    parts.append(f"-{ek} смерт.")
+                if abs(nw_delta) >= 1500:
+                    parts.append(f"{nw_delta / 1000.0:+.1f}k NW")
+                lbl = "Проигранная драка" if ek >= 3 else "Просадка по золоту"
+                events.append(
+                    {
+                        "time": minute * 60,
+                        "minute": minute,
+                        "kind": "TEAMFIGHT",
+                        "is_ours": False,
+                        "label": f"{lbl} ({', '.join(parts)})" if parts else lbl,
+                        "detail": f"{minute:02d}:00",
+                    }
+                )
+                last_fight_min = minute
+
+    events.sort(key=lambda e: int(e.get("time") or 0))
+    return events
+
 
 def analyze_match_verdict(
     is_victory: bool,
@@ -1113,17 +1262,32 @@ class SyncService:
             did_radiant_win = bool(m.get("didRadiantWin"))
             is_victory = did_radiant_win if team_is_radiant else (not did_radiant_win)
 
-            win_rates = m.get("winRates") or []
-            draft_wr_pct: float | None = None
-            if win_rates:
-                r0 = float(win_rates[0])
-                draft_wr_pct = round((r0 if team_is_radiant else (1.0 - r0)) * 100.0, 1)
+            win_rates_raw = m.get("winRates") or []
+            win_rates_our = [
+                round((float(r) if team_is_radiant else (1.0 - float(r))) * 100.0, 1)
+                for r in win_rates_raw
+            ]
+            draft_wr_pct: float | None = win_rates_our[0] if win_rates_our else None
 
             nw_leads_raw = [int(x) for x in (m.get("radiantNetworthLeads") or [])]
             xp_leads_raw = [int(x) for x in (m.get("radiantExperienceLeads") or [])]
             # Нормализуем графики относительно стороны нашей команды (>0 = ведем мы, <0 = враги)
             nw_leads = nw_leads_raw if team_is_radiant else [-x for x in nw_leads_raw]
             xp_leads = xp_leads_raw if team_is_radiant else [-x for x in xp_leads_raw]
+
+            rad_kills = [int(x) for x in (m.get("radiantKills") or [])]
+            dire_kills = [int(x) for x in (m.get("direKills") or [])]
+            our_kills = rad_kills if team_is_radiant else dire_kills
+            enemy_kills = dire_kills if team_is_radiant else rad_kills
+
+            match_events = extract_match_events(
+                team_is_radiant=team_is_radiant,
+                first_blood_time=m.get("firstBloodTime"),
+                tower_deaths=m.get("towerDeaths") or [],
+                our_kills_by_min=our_kills,
+                enemy_kills_by_min=enemy_kills,
+                nw_leads=nw_leads,
+            )
 
             nw_lead_10m: int | None = None
             nw_lead_end: int | None = None
@@ -1214,6 +1378,10 @@ class SyncService:
                     xp_lead_end=xp_lead_end,
                     nw_leads=nw_leads,
                     xp_leads=xp_leads,
+                    win_rates=win_rates_our,
+                    our_kills_by_min=our_kills,
+                    enemy_kills_by_min=enemy_kills,
+                    events=match_events,
                     top_lane=top_lane,
                     mid_lane=mid_lane,
                     bot_lane=bot_lane,

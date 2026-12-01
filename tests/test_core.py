@@ -21,6 +21,7 @@ from src.services.sync_service import (
     compute_hero_item_builds,
     compute_meta_rows_from_win_day,
     compute_role_meta_entries,
+    extract_match_events,
     normalize_lane_outcome,
     reconstruct_skill_order_1_to_10,
 )
@@ -369,6 +370,29 @@ def test_compute_role_meta_entries() -> None:
     assert entries[0].rating >= 90
     assert entries[1].hero_id == 102
     assert all(e.hero_id != 99 for e in entries)
+
+
+def test_extract_match_events() -> None:
+    events = extract_match_events(
+        team_is_radiant=True,
+        first_blood_time=89,
+        tower_deaths=[
+            {"time": 646, "npcId": 26, "isRadiant": False, "attacker": 135},  # Dire T1 Top -> ours
+            {"time": 1800, "npcId": 39, "isRadiant": True, "attacker": 59},  # Radiant Mid Melee Rax -> enemy
+        ],
+        our_kills_by_min=[0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 4],
+        enemy_kills_by_min=[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        nw_leads=[0, 100, 200, 300, 400, 500, 600, 700, 800, 900, 5200],
+    )
+    kinds = [e["kind"] for e in events]
+    assert "FIRST_BLOOD" in kinds
+    assert "TOWER" in kinds
+    assert "BARRACKS" in kinds
+    assert "TEAMFIGHT" in kinds
+    tower_ev = next(e for e in events if e["kind"] == "TOWER")
+    assert tower_ev["is_ours"] is True and "T1 Топ" in tower_ev["label"]
+    rax_ev = next(e for e in events if e["kind"] == "BARRACKS")
+    assert rax_ev["is_ours"] is False and "Казармы" in rax_ev["label"]
 
 
 def test_gui_headless_smoke(tmp_path: Path) -> None:

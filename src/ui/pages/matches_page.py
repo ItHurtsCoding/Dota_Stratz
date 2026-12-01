@@ -557,10 +557,19 @@ class MatchesPage(QWidget):
         g_top.addWidget(en_side_lbl)
         g_lay.addLayout(g_top)
 
-        g_lay.addWidget(LeadGraphWidget(match.nw_leads, match.xp_leads), 1)
+        self._active_graph = LeadGraphWidget(
+            match.nw_leads,
+            match.xp_leads,
+            win_rates=match.win_rates,
+            our_kills_by_min=match.our_kills_by_min,
+            enemy_kills_by_min=match.enemy_kills_by_min,
+            events=match.events,
+        )
+        g_lay.addWidget(self._active_graph, 1)
 
-        g_leg = QLabel("Зеленая/красная область — Общая ценность (NW)   ·   Светлая линия — Опыт (XP)")
+        g_leg = QLabel("Область — NW · Линия — XP · Ромбы — Башни/Казармы · Круги — Драки")
         g_leg.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        g_leg.setWordWrap(True)
         g_leg.setStyleSheet("color: #7d8ea6; font-size: 10px;")
         g_lay.addWidget(g_leg)
 
@@ -581,7 +590,95 @@ class MatchesPage(QWidget):
         bottom_row.addLayout(lanes_col, 9)
         lay.addLayout(bottom_row, 1)
 
+        # Интерактивная лента ключевых событий на всю ширину панели разбора (не раздувает график!)
+        key_ev_pills = self._select_highlight_events(self._active_graph.events, limit=5)
+        if key_ev_pills:
+            ev_bar = QFrame()
+            ev_bar.setObjectName("ItemChip")
+            ev_outer = QVBoxLayout(ev_bar)
+            ev_outer.setContentsMargins(10, 7, 10, 7)
+            ev_outer.setSpacing(5)
+
+            ev_hdr = QLabel("Ключевые события матча (клик закрепляет курсор на графике)")
+            ev_hdr.setStyleSheet("color: #8798b0; font-size: 11px; font-weight: 600;")
+            ev_outer.addWidget(ev_hdr)
+
+            ev_row = QHBoxLayout()
+            ev_row.setSpacing(6)
+            for ev in key_ev_pills:
+                ev_min = int(ev.get("minute") or 0)
+                kind = str(ev.get("kind") or "")
+                is_ours = ev.get("is_ours")
+                detail = str(ev.get("detail") or f"{ev_min:02d}:00")
+                label = str(ev.get("label") or "")
+                # Для компактной кнопки убираем скобки с деталями (полный текст есть в тултипе)
+                base_lbl = label.split(" (")[0].strip()
+                short_lbl = base_lbl if len(base_lbl) <= 15 else base_lbl[:14] + "…"
+                btn = QPushButton(f"{detail} {short_lbl}")
+                btn.setCursor(Qt.CursorShape.PointingHandCursor)
+                btn.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+                if kind == "FIRST_BLOOD":
+                    fg, bd, bg = "#fbbf24", "#785a19", "#241e0e"
+                elif kind == "BARRACKS":
+                    fg, bd, bg = ("#f0b429", "#7c5e17", "#261f0d") if is_ours else ("#ff6b78", "#7d2932", "#2b1418")
+                elif is_ours:
+                    fg, bd, bg = "#56e37a", "#255e3b", "#12261b"
+                else:
+                    fg, bd, bg = "#ff7b7b", "#6e2930", "#291418"
+                btn.setStyleSheet(
+                    f"QPushButton {{ background-color: {bg}; color: {fg}; border: 1px solid {bd}; "
+                    f"border-radius: 5px; padding: 4px 6px; font-size: 10.5px; font-weight: 600; }}"
+                    f"QPushButton:hover {{ border-color: {fg}; }}"
+                )
+                btn.setToolTip(f"{detail} — {label}. Нажмите, чтобы закрепить курсор графика на этой минуте.")
+                btn.clicked.connect(
+                    lambda _chk=False, m_idx=ev_min, g=self._active_graph: g.set_pinned_minute(
+                        None if g._pinned_minute == m_idx else m_idx
+                    )
+                )
+                ev_row.addWidget(btn, 1)
+            ev_outer.addLayout(ev_row)
+            lay.addWidget(ev_bar)
+
         self.detail_scroll.setWidget(container)
+
+    @staticmethod
+    def _select_highlight_events(events: list[dict], limit: int = 5) -> list[dict]:
+        """Отбирает самые значимые события (First Blood, Казармы, ключевые драки/T3) для быстрых кнопок под графиком."""
+        if not events:
+            return []
+        priority: list[dict] = []
+        seen_mins: set[int] = set()
+
+        def _add_if(ev: dict) -> None:
+            m = int(ev.get("minute") or 0)
+            if m in seen_mins and len(priority) >= 2:
+                return
+            seen_mins.add(m)
+            priority.append(ev)
+
+        # 1. Первая кровь
+        for ev in events:
+            if ev.get("kind") == "FIRST_BLOOD":
+                _add_if(ev)
+                break
+        # 2. Первые казармы (наши и врага)
+        for ev in events:
+            if ev.get("kind") == "BARRACKS" and len(priority) < limit:
+                _add_if(ev)
+                if sum(1 for x in priority if x.get("kind") == "BARRACKS") >= 2:
+                    break
+        # 3. Главные драки / перевороты
+        for ev in events:
+            if ev.get("kind") == "TEAMFIGHT" and len(priority) < limit:
+                _add_if(ev)
+        # 4. Добираем первыми важными башнями (T2/T3/T1)
+        for ev in events:
+            if ev.get("kind") == "TOWER" and len(priority) < limit:
+                _add_if(ev)
+
+        priority.sort(key=lambda e: int(e.get("time") or 0))
+        return priority[:limit]
 
     def refresh_from_db(self, _game_mode: str = "", rebuild_players: bool = True) -> None:
         if rebuild_players:

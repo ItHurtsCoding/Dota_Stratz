@@ -365,14 +365,188 @@ class MatchPlayerColumnCard(QFrame):
 
 
 class LeadGraphWidget(QWidget):
-    """График преимущества по Общей ценности (зеленый/красный) и Опыту (серебристая линия), как на STRATZ."""
+    """
+    Интерактивный график преимущества по Общей ценности (зеленый/красный) и Опыту (серебристая линия)
+    в стиле STRATZ с:
+    - вертикальным курсором и всплывающей карточкой среза по минутам (NW, XP, шанс победы, счет убийств)
+    - маркерами ключевых событий сверху (наши) и снизу (врага): Первая кровь, Башни, Казармы, Драки/Перевороты.
+    """
 
-    def __init__(self, nw_leads: list[int], xp_leads: list[int]) -> None:
+    minute_hovered = Signal(int)  # -1 когда курсор ушел с графика
+
+    def __init__(
+        self,
+        nw_leads: list[int],
+        xp_leads: list[int],
+        win_rates: list[float] | None = None,
+        our_kills_by_min: list[int] | None = None,
+        enemy_kills_by_min: list[int] | None = None,
+        events: list[dict] | None = None,
+    ) -> None:
         super().__init__()
         self.nw_leads = nw_leads or []
         self.xp_leads = xp_leads or []
-        self.setMinimumHeight(145)
+        self.win_rates = win_rates or []
+        self.our_kills_by_min = our_kills_by_min or []
+        self.enemy_kills_by_min = enemy_kills_by_min or []
+        self.events = list(events) if events else self._derive_fallback_swings()
+
+        # Предподсчет накопительного счета убийств по минутам
+        self._our_cum_kills: list[int] = []
+        self._enemy_cum_kills: list[int] = []
+        acc_o = 0
+        for v in self.our_kills_by_min:
+            acc_o += int(v)
+            self._our_cum_kills.append(acc_o)
+        acc_e = 0
+        for v in self.enemy_kills_by_min:
+            acc_e += int(v)
+            self._enemy_cum_kills.append(acc_e)
+
+        self._hover_minute: int | None = None
+        self._pinned_minute: int | None = None
+        self._left_pad = 46
+        self._right_pad = 14
+        self._top_pad = 22
+        self._bot_pad = 36
+
+        self.setMinimumHeight(188)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        self.setMouseTracking(True)
+        self.setCursor(Qt.CursorShape.CrossCursor)
+
+    def _derive_fallback_swings(self) -> list[dict]:
+        """Для старых матчей из БД (до повторной синхронизации) выводим перевороты из nw_leads."""
+        derived: list[dict] = []
+        last_m = -10
+        for m in range(8, len(self.nw_leads)):
+            delta = self.nw_leads[m] - self.nw_leads[m - 1]
+            if abs(delta) >= 3500 and (m - last_m) >= 2:
+                is_ours = delta > 0
+                derived.append(
+                    {
+                        "time": m * 60,
+                        "minute": m,
+                        "kind": "TEAMFIGHT",
+                        "is_ours": is_ours,
+                        "label": f"{'Рывок по золоту' if is_ours else 'Просадка по золоту'} ({delta / 1000.0:+.1f}k NW)",
+                        "detail": f"{m:02d}:00",
+                    }
+                )
+                last_m = m
+        return derived
+
+    def active_minute(self) -> int | None:
+        return self._hover_minute if self._hover_minute is not None else self._pinned_minute
+
+    def set_pinned_minute(self, minute: int | None) -> None:
+        n_pts = max(len(self.nw_leads), len(self.xp_leads))
+        if minute is not None and n_pts >= 2:
+            self._pinned_minute = max(0, min(n_pts - 1, int(minute)))
+        else:
+            self._pinned_minute = None
+        self.update()
+
+    def _x_to_minute(self, x: float) -> int | None:
+        n_pts = max(len(self.nw_leads), len(self.xp_leads))
+        if n_pts < 2:
+            return None
+        plot_w = max(10, self.width() - self._left_pad - self._right_pad)
+        if x < self._left_pad - 8 or x > self.width() - self._right_pad + 8:
+            return None
+        ratio = max(0.0, min(1.0, (x - self._left_pad) / plot_w))
+        return int(round(ratio * (n_pts - 1)))
+
+    def mouseMoveEvent(self, event: QMouseEvent) -> None:
+        minute = self._x_to_minute(event.position().x())
+        if minute != self._hover_minute:
+            self._hover_minute = minute
+            self.minute_hovered.emit(minute if minute is not None else -1)
+            self.update()
+        super().mouseMoveEvent(event)
+
+    def leaveEvent(self, event) -> None:
+        if self._hover_minute is not None:
+            self._hover_minute = None
+            self.minute_hovered.emit(-1)
+            self.update()
+        super().leaveEvent(event)
+
+    @staticmethod
+    def _fmt_k(val: int) -> str:
+        if abs(val) >= 1000:
+            return f"{val / 1000.0:+.1f}k"
+        return f"{val:+d}"
+
+    def _events_near(self, minute: int, window: int = 1) -> list[dict]:
+        matched = [
+            e for e in self.events if abs(int(e.get("minute") or 0) - minute) <= window
+        ]
+        # Сначала точное совпадение минуты, потом ближайшие
+        matched.sort(key=lambda e: (abs(int(e.get("minute") or 0) - minute), int(e.get("time") or 0)))
+        return matched[:4]
+
+    def _draw_event_marker(
+        self,
+        p: QPainter,
+        x: float,
+        y: float,
+        kind: str,
+        is_ours: bool | None,
+        highlighted: bool,
+    ) -> None:
+        if kind == "FIRST_BLOOD":
+            col = QColor("#f59e0b")
+            r = 4.6 if highlighted else 3.8
+            if highlighted:
+                p.setPen(QPen(QColor(245, 158, 11, 140), 2.0))
+                p.setBrush(Qt.BrushStyle.NoBrush)
+                p.drawEllipse(QPointF(x, y), r + 3.0, r + 3.0)
+            p.setPen(QPen(QColor("#fef3c7"), 1.0))
+            p.setBrush(col)
+            p.drawEllipse(QPointF(x, y), r, r)
+            return
+
+        if kind == "BARRACKS":
+            col = QColor("#f0b429") if is_ours else QColor("#ff4757")
+            r = 5.4 if highlighted else 4.5
+            if highlighted:
+                p.setPen(QPen(col, 1.8))
+                p.setBrush(Qt.BrushStyle.NoBrush)
+                p.drawEllipse(QPointF(x, y), r + 3.0, r + 3.0)
+            poly = QPolygonF(
+                [QPointF(x, y - r), QPointF(x + r, y), QPointF(x, y + r), QPointF(x - r, y)]
+            )
+            p.setPen(QPen(QColor("#ffffff"), 1.0))
+            p.setBrush(col)
+            p.drawPolygon(poly)
+            return
+
+        if kind == "TOWER":
+            col = QColor("#4cd964") if is_ours else QColor("#e05a33")
+            r = 4.5 if highlighted else 3.6
+            if highlighted:
+                p.setPen(QPen(col, 1.6))
+                p.setBrush(Qt.BrushStyle.NoBrush)
+                p.drawEllipse(QPointF(x, y), r + 2.8, r + 2.8)
+            poly = QPolygonF(
+                [QPointF(x, y - r), QPointF(x + r, y), QPointF(x, y + r), QPointF(x - r, y)]
+            )
+            p.setPen(QPen(QColor("#0f141b"), 0.8))
+            p.setBrush(col)
+            p.drawPolygon(poly)
+            return
+
+        # TEAMFIGHT / SWING
+        col = QColor("#2ee6a6") if is_ours else QColor("#ff6b6b")
+        r = 4.0 if highlighted else 3.2
+        if highlighted:
+            p.setPen(QPen(col, 1.6))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawEllipse(QPointF(x, y), r + 2.8, r + 2.8)
+        p.setPen(QPen(QColor("#0f141b"), 0.8))
+        p.setBrush(col)
+        p.drawEllipse(QPointF(x, y), r, r)
 
     def paintEvent(self, _event) -> None:
         p = QPainter(self)
@@ -382,7 +556,10 @@ class LeadGraphWidget(QWidget):
         # Фон области графика
         p.fillRect(self.rect(), QColor("#111720"))
 
-        left_pad, right_pad, top_pad, bot_pad = 44, 12, 12, 22
+        left_pad = self._left_pad
+        right_pad = self._right_pad
+        top_pad = self._top_pad
+        bot_pad = self._bot_pad
         plot_w = max(10, w - left_pad - right_pad)
         plot_h = max(10, h - top_pad - bot_pad)
         mid_y = top_pad + plot_h / 2.0
@@ -403,12 +580,15 @@ class LeadGraphWidget(QWidget):
 
         all_vals = self.nw_leads + self.xp_leads
         max_abs = max(4000, max((abs(v) for v in all_vals), default=4000))
-        # Округляем масштаб вверх до красивых 2000
         scale_max = math.ceil(max_abs / 2000.0) * 2000.0
         n_pts = max(len(self.nw_leads), len(self.xp_leads))
 
+        def minute_to_x(minute_f: float) -> float:
+            clamped = max(0.0, min(float(n_pts - 1), minute_f))
+            return left_pad + (clamped / max(1, n_pts - 1)) * plot_w
+
         def to_xy(idx: int, val: int) -> QPointF:
-            x = left_pad + (idx / max(1, n_pts - 1)) * plot_w
+            x = minute_to_x(float(idx))
             y = mid_y - (val / scale_max) * (plot_h / 2.0 - 4.0)
             return QPointF(x, max(top_pad, min(top_pad + plot_h, y)))
 
@@ -453,6 +633,28 @@ class LeadGraphWidget(QWidget):
             p.setPen(QPen(QColor(210, 224, 240, 145), 1.3))
             p.drawPath(xp_path)
 
+        # Маркеры ключевых событий вдоль верхней (наши) и нижней (врага) границ графика
+        active_m = self.active_minute()
+        top_ev_y = top_pad - 10.0
+        bot_ev_y = top_pad + plot_h + 10.0
+
+        for ev in self.events:
+            ev_sec = float(ev.get("time") or 0)
+            ev_min = int(ev.get("minute") or 0)
+            kind = str(ev.get("kind") or "")
+            is_ours = ev.get("is_ours")
+            ex = minute_to_x(ev_sec / 60.0)
+            highlighted = active_m is not None and abs(ev_min - active_m) <= 1
+
+            if kind == "FIRST_BLOOD":
+                ey = mid_y
+            elif is_ours:
+                ey = top_ev_y
+            else:
+                ey = bot_ev_y
+
+            self._draw_event_marker(p, ex, ey, kind, is_ours, highlighted)
+
         # Подписи оси Y
         font = QFont("Manrope", 8)
         p.setFont(font)
@@ -463,14 +665,186 @@ class LeadGraphWidget(QWidget):
         p.drawText(QRectF(0, mid_y - 7, left_pad - 6, 14), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, "0")
         p.drawText(QRectF(0, top_pad + plot_h - 12, left_pad - 6, 14), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, bot_lbl)
 
-        # Подписи оси X (минуты)
+        # Подписи оси X (минуты под нижней лентой событий)
         step_min = 10 if n_pts >= 25 else 5
         for minute in range(0, n_pts, step_min):
-            x = left_pad + (minute / max(1, n_pts - 1)) * plot_w
+            x = minute_to_x(float(minute))
             p.drawText(
-                QRectF(x - 18, top_pad + plot_h + 3, 36, 16),
+                QRectF(x - 18, top_pad + plot_h + 18, 36, 15),
                 Qt.AlignmentFlag.AlignCenter,
                 f"{minute:02d}:00",
             )
 
+        # Интерактивный вертикальный курсор + точки + всплывающий тултип
+        if active_m is not None and 0 <= active_m < n_pts:
+            cx = minute_to_x(float(active_m))
+            p.setPen(QPen(QColor(186, 204, 226, 155), 1.1, Qt.PenStyle.DashLine))
+            p.drawLine(QPointF(cx, top_pad - 2), QPointF(cx, top_pad + plot_h + 2))
+
+            # Точка на линии NW
+            nw_val: int | None = None
+            nw_delta: int | None = None
+            if active_m < len(self.nw_leads):
+                nw_val = self.nw_leads[active_m]
+                if active_m > 0:
+                    nw_delta = nw_val - self.nw_leads[active_m - 1]
+                npt = to_xy(active_m, nw_val)
+                dot_col = QColor("#4cd964") if nw_val >= 0 else QColor("#ff6b6b")
+                p.setPen(QPen(QColor("#ffffff"), 1.6))
+                p.setBrush(dot_col)
+                p.drawEllipse(npt, 4.4, 4.4)
+
+            # Точка на линии XP
+            xp_val: int | None = None
+            if active_m < len(self.xp_leads):
+                xp_val = self.xp_leads[active_m]
+                xpt = to_xy(active_m, xp_val)
+                p.setPen(QPen(QColor("#0f141b"), 1.2))
+                p.setBrush(QColor("#e2e8f0"))
+                p.drawEllipse(xpt, 3.6, 3.6)
+
+            self._draw_hover_tooltip(p, cx, active_m, nw_val, nw_delta, xp_val, w, h)
+
         p.end()
+
+    def _draw_hover_tooltip(
+        self,
+        p: QPainter,
+        cx: float,
+        minute: int,
+        nw_val: int | None,
+        nw_delta: int | None,
+        xp_val: int | None,
+        w: int,
+        h: int,
+    ) -> None:
+        near_events = self._events_near(minute, window=1)
+        has_kills = minute < len(self._our_cum_kills) and minute < len(self._enemy_cum_kills)
+        has_wr = minute < len(self.win_rates)
+
+        # Рассчитываем компактный размер тултипа
+        lines_h = 20  # Заголовок минуты + шанс победы
+        lines_h += 17  # NW + XP
+        if has_kills:
+            lines_h += 16
+        if near_events:
+            lines_h += 6 + len(near_events) * 15
+        tip_h = lines_h + 12
+        tip_w = 218 if near_events else 188
+
+        # Позиционируем справа от курсора, если влезает, иначе слева
+        tx = cx + 12.0
+        if tx + tip_w > w - 6:
+            tx = cx - tip_w - 12.0
+        tx = max(6.0, min(float(w - tip_w - 6), tx))
+        ty = max(6.0, min(float(h - tip_h - 6), 14.0))
+
+        rect = QRectF(tx, ty, tip_w, tip_h)
+        p.setPen(QPen(QColor("#334863"), 1.1))
+        p.setBrush(QColor(13, 20, 30, 238))
+        p.drawRoundedRect(rect, 7, 7)
+
+        cur_y = ty + 6.0
+        # 1. Заголовок: Минута + Шанс победы
+        hdr_font = QFont("Exo 2", 9)
+        hdr_font.setBold(True)
+        p.setFont(hdr_font)
+        p.setPen(QColor("#f0b429"))
+        p.drawText(QRectF(tx + 9, cur_y, 70, 16), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, f"{minute:02d}:00")
+
+        if has_wr:
+            wr = self.win_rates[minute]
+            wr_col = QColor("#56e37a") if wr >= 52.0 else (QColor("#ff7b7b") if wr <= 48.0 else QColor("#cbd5e1"))
+            p.setPen(wr_col)
+            p.drawText(
+                QRectF(tx + 72, cur_y, tip_w - 81, 16),
+                Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
+                f"Шанс: {wr:.0f}%",
+            )
+        cur_y += 19.0
+
+        # 2. NW & XP
+        body_font = QFont("Manrope", 8)
+        body_font.setBold(True)
+        p.setFont(body_font)
+        if nw_val is not None:
+            nw_col = QColor("#56e37a") if nw_val >= 0 else QColor("#ff7b7b")
+            p.setPen(nw_col)
+            delta_s = f" ({self._fmt_k(nw_delta)})" if (nw_delta is not None and abs(nw_delta) >= 1200) else ""
+            p.drawText(
+                QRectF(tx + 9, cur_y, tip_w - 18, 15),
+                Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                f"NW {self._fmt_k(nw_val)}{delta_s}",
+            )
+        if xp_val is not None:
+            p.setPen(QColor("#cbd5e1"))
+            p.drawText(
+                QRectF(tx + 9, cur_y, tip_w - 18, 15),
+                Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
+                f"XP {self._fmt_k(xp_val)}",
+            )
+        cur_y += 16.0
+
+        # 3. Накопительный счет убийств к этой минуте
+        if has_kills:
+            ok_tot = self._our_cum_kills[minute]
+            ek_tot = self._enemy_cum_kills[minute]
+            ok_now = self.our_kills_by_min[minute] if minute < len(self.our_kills_by_min) else 0
+            ek_now = self.enemy_kills_by_min[minute] if minute < len(self.enemy_kills_by_min) else 0
+            now_txt = ""
+            if ok_now or ek_now:
+                now_txt = f"  (+{ok_now}/-{ek_now} за мин)"
+            reg_font = QFont("Manrope", 8)
+            p.setFont(reg_font)
+            p.setPen(QColor("#94a3b8"))
+            p.drawText(
+                QRectF(tx + 9, cur_y, tip_w - 18, 14),
+                Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                f"Счёт: {ok_tot} : {ek_tot}{now_txt}",
+            )
+            cur_y += 16.0
+
+        # 4. События в пределах ±1 минуты
+        if near_events:
+            p.setPen(QPen(QColor("#223042"), 1))
+            p.drawLine(QPointF(tx + 9, cur_y + 1), QPointF(tx + tip_w - 9, cur_y + 1))
+            cur_y += 5.0
+            ev_font = QFont("Manrope", 8)
+            p.setFont(ev_font)
+            for ev in near_events:
+                kind = str(ev.get("kind") or "")
+                is_ours = ev.get("is_ours")
+                detail = str(ev.get("detail") or "")
+                label = str(ev.get("label") or "")
+                if kind == "FIRST_BLOOD":
+                    ec = QColor("#fbbf24")
+                elif kind == "BARRACKS":
+                    ec = QColor("#f0b429") if is_ours else QColor("#ff5e6c")
+                elif kind == "TOWER":
+                    ec = QColor("#56e37a") if is_ours else QColor("#ff7b7b")
+                else:
+                    ec = QColor("#2ee6a6") if is_ours else QColor("#ff7b7b")
+
+                # Рисуем четкий векторный маркер слева от текста (без шрифтовых спецсимволов)
+                my = cur_y + 7.0
+                mx = tx + 13.0
+                p.setPen(Qt.PenStyle.NoPen)
+                p.setBrush(ec)
+                if kind in ("TOWER", "BARRACKS"):
+                    r = 3.2 if kind == "BARRACKS" else 2.7
+                    p.drawPolygon(
+                        QPolygonF([QPointF(mx, my - r), QPointF(mx + r, my), QPointF(mx, my + r), QPointF(mx - r, my)])
+                    )
+                else:
+                    p.drawEllipse(QPointF(mx, my), 2.7, 2.7)
+
+                p.setPen(ec)
+                txt = f"{detail} {label}".strip()
+                if len(txt) > 29:
+                    txt = txt[:28] + "…"
+                p.drawText(
+                    QRectF(tx + 21, cur_y, tip_w - 28, 14),
+                    Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                    txt,
+                )
+                cur_y += 15.0
