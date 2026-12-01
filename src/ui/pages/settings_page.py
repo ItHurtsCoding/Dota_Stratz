@@ -175,7 +175,13 @@ class SettingsPage(QWidget):
 
         t_hdr = QLabel("STRATZ GraphQL API токен")
         t_hdr.setObjectName("SectionTitle")
-        t_sub = QLabel("Бесплатный токен можно получить на stratz.com/api (вход через Steam). Сохраняется локально в .env.")
+        t_sub = QLabel(
+            "Бесплатный токен можно получить на "
+            "<a href='https://stratz.com/api' style='color:#7dd3fc; font-weight:700;'>https://stratz.com/api</a> "
+            "(вход через Steam). Сохраняется только локально в <code>.env</code>."
+        )
+        t_sub.setTextFormat(Qt.TextFormat.RichText)
+        t_sub.setOpenExternalLinks(True)
         t_sub.setObjectName("MutedLabel")
         t_sub.setWordWrap(True)
 

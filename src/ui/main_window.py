@@ -1,13 +1,18 @@
 from __future__ import annotations
 
-from PySide6.QtCore import QTimer, Qt
-from PySide6.QtGui import QCloseEvent, QIcon, QKeySequence, QPixmap, QShortcut
+from PySide6.QtCore import QTimer, QUrl, Qt
+from PySide6.QtGui import QCloseEvent, QDesktopServices, QIcon, QKeySequence, QPixmap, QShortcut
 from PySide6.QtWidgets import (
+    QApplication,
+    QCheckBox,
     QComboBox,
+    QDialog,
     QFrame,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QMainWindow,
+    QMessageBox,
     QPushButton,
     QStackedWidget,
     QStatusBar,
@@ -20,8 +25,11 @@ from src.config import (
     APP_ICON_PNG,
     APP_VERSION,
     GAME_MODES,
+    STRATZ_API_PORTAL_URL,
     format_relative_time,
     get_auto_sync_on_startup,
+    get_stratz_token,
+    save_stratz_token,
 )
 from src.database.db import DatabaseManager
 from src.models.domain import SyncReport
@@ -38,6 +46,99 @@ from src.ui.pages.settings_page import SettingsPage
 from src.ui.pages.team_page import TeamPage
 from src.ui.styles import DARK_STYLESHEET, build_stylesheet
 from src.ui.workers import SyncWorker
+
+
+class StratzTokenSetupDialog(QDialog):
+    """Окно первичной настройки бесплатного STRATZ API ключа со ссылкой на stratz.com/api."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("Требуется STRATZ API ключ")
+        self.setMinimumWidth(520)
+        self._saved_ok = False
+        self._build_ui()
+
+    def _build_ui(self) -> None:
+        root = QVBoxLayout(self)
+        root.setContentsMargins(20, 18, 20, 18)
+        root.setSpacing(12)
+
+        title = QLabel("Не указан STRATZ API ключ")
+        title.setStyleSheet(
+            "font-family: 'Exo 2', 'Manrope', sans-serif; font-size: 17px; font-weight: 800; color: #f0b429;"
+        )
+        root.addWidget(title)
+
+        desc = QLabel(
+            "Для загрузки меты, билдов, статистики команды и разбора матчей нужен бесплатный "
+            "<b>STRATZ API Token</b> (Default Token даёт 15 000 запросов в день).<br><br>"
+            "<b>Как получить за 30 секунд:</b><br>"
+            f"1. Перейдите на <a href='{STRATZ_API_PORTAL_URL}' style='color:#7dd3fc; font-weight:700;'>"
+            f"{STRATZ_API_PORTAL_URL}</a> и войдите через Steam.<br>"
+            "2. Нажмите <b>Create Token / Copy Token</b>.<br>"
+            "3. Вставьте ключ в поле ниже — он сохранится только локально в ваш файл <code>.env</code>."
+        )
+        desc.setTextFormat(Qt.TextFormat.RichText)
+        desc.setOpenExternalLinks(True)
+        desc.setWordWrap(True)
+        desc.setStyleSheet("color: #dbe4f0; font-size: 12.5px; line-height: 1.45;")
+        root.addWidget(desc)
+
+        self.token_input = QLineEdit()
+        self.token_input.setPlaceholderText("Вставьте ваш STRATZ API ключ (JWT-токен)...")
+        self.token_input.setEchoMode(QLineEdit.EchoMode.Password)
+        self.token_input.returnPressed.connect(self._on_save)
+        root.addWidget(self.token_input)
+
+        show_cb = QCheckBox("Показать ключ")
+        show_cb.toggled.connect(
+            lambda checked: self.token_input.setEchoMode(
+                QLineEdit.EchoMode.Normal if checked else QLineEdit.EchoMode.Password
+            )
+        )
+        root.addWidget(show_cb)
+
+        btns = QHBoxLayout()
+        btns.setSpacing(8)
+
+        open_site_btn = QPushButton("Открыть stratz.com/api")
+        open_site_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        open_site_btn.setStyleSheet(
+            "QPushButton { background-color: #163247; color: #7dd3fc; border: 1px solid #38bdf8; "
+            "border-radius: 6px; padding: 6px 12px; font-weight: 700; }"
+            "QPushButton:hover { background-color: #1e4461; }"
+        )
+        open_site_btn.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(STRATZ_API_PORTAL_URL)))
+
+        later_btn = QPushButton("Позже")
+        later_btn.setObjectName("GhostButton")
+        later_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        later_btn.clicked.connect(self.reject)
+
+        save_btn = QPushButton("Сохранить и обновить")
+        save_btn.setObjectName("PrimaryButton")
+        save_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        save_btn.clicked.connect(self._on_save)
+
+        btns.addWidget(open_site_btn)
+        btns.addStretch(1)
+        btns.addWidget(later_btn)
+        btns.addWidget(save_btn)
+        root.addLayout(btns)
+
+    def _on_save(self) -> None:
+        raw = self.token_input.text().strip()
+        if len(raw) < 20:
+            QMessageBox.warning(
+                self,
+                "Некорректный ключ",
+                f"Похоже, ключ слишком короткий или пустой.\n"
+                f"Скопируйте полный JWT-токен на сайте {STRATZ_API_PORTAL_URL}",
+            )
+            return
+        save_stratz_token(raw)
+        self._saved_ok = True
+        self.accept()
 
 
 class MainWindow(QMainWindow):
@@ -79,6 +180,8 @@ class MainWindow(QMainWindow):
 
         if get_auto_sync_on_startup():
             QTimer.singleShot(350, self._startup_auto_sync)
+        else:
+            QTimer.singleShot(350, self._check_token_on_startup)
 
     def _build_ui(self) -> None:
         central = QWidget()
@@ -128,6 +231,49 @@ class MainWindow(QMainWindow):
         top_layout.addWidget(self.refresh_btn)
 
         outer.addWidget(top_bar)
+
+        # ---------------- Предупреждение при отсутствии STRATZ API ключа ----------------
+        self.token_banner = QFrame()
+        self.token_banner.setStyleSheet(
+            "QFrame { background-color: #2b1d10; border-bottom: 1px solid #8a561e; }"
+        )
+        tb_lay = QHBoxLayout(self.token_banner)
+        tb_lay.setContentsMargins(16, 7, 16, 7)
+        tb_lay.setSpacing(10)
+
+        tb_text = QLabel(
+            "<b>Внимание:</b> не указан STRATZ API ключ — данные меты, команды и матчей не загрузятся. "
+            f"Получите бесплатный ключ на <a href='{STRATZ_API_PORTAL_URL}' "
+            f"style='color:#7dd3fc; font-weight:700;'>{STRATZ_API_PORTAL_URL}</a> (вход через Steam)."
+        )
+        tb_text.setTextFormat(Qt.TextFormat.RichText)
+        tb_text.setOpenExternalLinks(True)
+        tb_text.setWordWrap(True)
+        tb_text.setStyleSheet("border: none; color: #fde68a; font-size: 12px;")
+
+        tb_open_btn = QPushButton("Получить ключ")
+        tb_open_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        tb_open_btn.setStyleSheet(
+            "QPushButton { background-color: #163247; color: #7dd3fc; border: 1px solid #38bdf8; "
+            "border-radius: 5px; padding: 4px 10px; font-size: 11.5px; font-weight: 700; }"
+            "QPushButton:hover { background-color: #1e4461; }"
+        )
+        tb_open_btn.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(STRATZ_API_PORTAL_URL)))
+
+        tb_enter_btn = QPushButton("Ввести ключ")
+        tb_enter_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        tb_enter_btn.setStyleSheet(
+            "QPushButton { background-color: #d97706; color: #0f141b; border: none; "
+            "border-radius: 5px; padding: 4px 11px; font-size: 11.5px; font-weight: 800; }"
+            "QPushButton:hover { background-color: #f59e0b; }"
+        )
+        tb_enter_btn.clicked.connect(self.open_token_setup_dialog)
+
+        tb_lay.addWidget(tb_text, 1)
+        tb_lay.addWidget(tb_open_btn)
+        tb_lay.addWidget(tb_enter_btn)
+        self.token_banner.setVisible(not bool(get_stratz_token()))
+        outer.addWidget(self.token_banner)
 
         # ---------------- Тело (Sidebar + Pages) ----------------
         body = QHBoxLayout()
@@ -293,8 +439,46 @@ class MainWindow(QMainWindow):
 
         last_meta = self.db.get_meta("last_sync_meta", "")
         self.sync_time_lbl.setText(f"· Обновлено {format_relative_time(last_meta)}" if last_meta else "")
+        self._update_token_banner()
+
+    def _update_token_banner(self) -> None:
+        has_token = bool(get_stratz_token())
+        self.token_banner.setVisible(not has_token)
+
+    def _is_headless(self) -> bool:
+        app = QApplication.instance()
+        return app is not None and app.platformName().lower() == "offscreen"
+
+    def open_token_setup_dialog(self, auto_sync_after: bool = True) -> bool:
+        if self._is_headless():
+            self.status_bar.showMessage(
+                f"Требуется STRATZ API ключ: получите бесплатно на {STRATZ_API_PORTAL_URL}"
+            )
+            return False
+        dlg = StratzTokenSetupDialog(self)
+        if dlg.exec() == QDialog.DialogCode.Accepted and dlg._saved_ok:
+            self._refresh_all_views()
+            if auto_sync_after:
+                self.trigger_full_sync()
+            return True
+        return False
+
+    def _ensure_token_or_prompt(self) -> bool:
+        if get_stratz_token():
+            return True
+        self._update_token_banner()
+        return self.open_token_setup_dialog(auto_sync_after=False)
+
+    def _check_token_on_startup(self) -> None:
+        self._update_token_banner()
+        if not get_stratz_token():
+            self.open_token_setup_dialog(auto_sync_after=True)
 
     def _startup_auto_sync(self) -> None:
+        self._update_token_banner()
+        if not get_stratz_token():
+            self.open_token_setup_dialog(auto_sync_after=True)
+            return
         mode = self.current_game_mode()
         bracket = self.meta_page.current_bracket()
         position = self.meta_page.current_position()
@@ -328,6 +512,11 @@ class MainWindow(QMainWindow):
             self.builds_page.select_hero_and_position(hero_id, position_id)
 
     def _start_worker(self, worker: SyncWorker, start_msg: str) -> None:
+        if worker.mode != "assets" and not self._ensure_token_or_prompt():
+            self.status_bar.showMessage(
+                f"Укажите STRATZ API ключ ({STRATZ_API_PORTAL_URL}), чтобы обновить данные."
+            )
+            return
         if self._worker is not None and self._worker.isRunning():
             self.status_bar.showMessage("Синхронизация уже выполняется, подождите...")
             return

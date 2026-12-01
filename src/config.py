@@ -8,7 +8,7 @@ from pathlib import Path
 from dotenv import load_dotenv, set_key
 
 # Версия приложения (с каждым новым изменением +0.0.1; после 1.0.10 -> 1.1.0)
-APP_VERSION = "1.2.0"
+APP_VERSION = "1.2.1"
 
 # Корневая директория проекта (E:\stratz)
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -31,6 +31,7 @@ APP_ICON_ICO = IMAGES_DIR / "app_icon.ico"
 APP_ICON_PNG = IMAGES_DIR / "app_icon.png"
 
 STRATZ_GRAPHQL_URL = "https://api.stratz.com/graphql"
+STRATZ_API_PORTAL_URL = "https://stratz.com/api"
 STRATZ_USER_AGENT = "STRATZ_API"
 
 VALVE_HEROLIST_URL = "https://www.dota2.com/datafeed/herolist"
@@ -331,7 +332,10 @@ def normalize_steam_id32(raw_value: str | int) -> int:
 
 def get_stratz_token() -> str:
     load_dotenv(dotenv_path=ENV_PATH, override=True)
-    return os.getenv("STRATZ_API_TOKEN", "").strip()
+    raw = os.getenv("STRATZ_API_TOKEN", "").strip()
+    if not raw or len(raw) < 20 or raw.lower().startswith(("your_", "paste_", "put_", "replace_")):
+        return ""
+    return raw
 
 
 def save_stratz_token(token: str) -> None:
