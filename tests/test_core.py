@@ -1148,3 +1148,71 @@ def test_roster_swap_rename_reserve_and_steam64(tmp_path: Path) -> None:
     members = {m.steam_account_id: m for m in db.get_team_members()}
     assert members[106].slot == 2
     assert members[102].slot == 0
+
+
+def test_team_hero_ds_and_font_presets(tmp_path: Path) -> None:
+    """Проверяет DS-оценку героев команды (Empirical Bayes + STRATZ связки) и пресеты шрифтов."""
+    from src.models.domain import PlayerHeroStat, PlayerModeSummary
+    from src.services.team_hero_ds import evaluate_player_pool_for_team
+    from src.ui.fonts import FONT_PRESETS, resolve_font_preset
+    from src.ui.styles import build_stylesheet
+
+    db = DatabaseManager(tmp_path / "team_ds.db")
+    db.upsert_heroes([
+        Hero(42, "npc_dota_hero_skeleton_king", "Wraith King", "Wraith King", "str", 0, None),
+        Hero(129, "npc_dota_hero_mars", "Mars", "Mars", "str", 0, None),
+        Hero(54, "npc_dota_hero_life_stealer", "Lifestealer", "Lifestealer", "str", 0, None),
+    ])
+    db.add_or_update_team_member(101, "Богдан", "POS 1 · Carry", slot=1)
+    db.add_or_update_team_member(103, "Сергей", "POS 3 · Offlane", slot=3)
+    # Сохраняем сильную STRATZ-синергию Mars + Lifestealer (+4.4%)
+    db.save_hero_matchups(
+        {129: ([{"hero_id": 54, "match_count": 500, "win_count": 300, "synergy": 4.4}], [])},
+        bracket_basic="DIVINE_IMMORTAL",
+    )
+
+    player = PlayerModeSummary(
+        steam_account_id=101,
+        custom_name="Богдан",
+        role_note="POS 1 · Carry",
+        persona_name="Vilmarey",
+        season_rank=62,
+        game_mode="ALL_PICK_RANKED",
+        match_count=1000,
+        win_count=530,
+        win_rate=53.0,
+        top_hero_name="Lifestealer",
+        top_hero_internal_name="npc_dota_hero_life_stealer",
+        updated_at="",
+        slot=1,
+    )
+    pool = [
+        PlayerHeroStat(
+            steam_account_id=101, game_mode="ALL_PICK_RANKED",
+            hero_id=54, hero_name="Lifestealer", hero_internal_name="npc_dota_hero_life_stealer",
+            match_count=150, win_count=96, win_rate=64.0, imp=9.0, meta_win_rate=51.5,
+        ),
+        PlayerHeroStat(
+            steam_account_id=101, game_mode="ALL_PICK_RANKED",
+            hero_id=42, hero_name="Wraith King", hero_internal_name="npc_dota_hero_skeleton_king",
+            match_count=2, win_count=2, win_rate=100.0, imp=2.0, meta_win_rate=50.0,
+        ),
+    ]
+    insights = evaluate_player_pool_for_team(
+        db=db,
+        player=player,
+        pool=pool,
+        teammate_picks=[("Сергей", 129, "Mars")],
+    )
+    assert set(insights.keys()) == {54, 42}
+    # Empirical Bayes не даёт 2 играм (100% WR) обогнать проверенного мейна (150 игр, 64% WR + синергия с Mars!)
+    assert insights[54].ds_score > insights[42].ds_score
+    assert insights[42].bayes_wr < 70.0
+    assert "Mars" in insights[54].synergy_short
+
+    # Все 6 пресетов шрифтов корректно генерируют QSS
+    assert len(FONT_PRESETS) >= 6
+    for key, _lbl, ui_fam, disp_fam in FONT_PRESETS:
+        assert resolve_font_preset(key) == (ui_fam, disp_fam)
+        qss = build_stylesheet("dark", 1.0, key)
+        assert f'"{ui_fam}"' in qss

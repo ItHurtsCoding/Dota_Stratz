@@ -42,6 +42,7 @@ from src.config import (
     save_stratz_token,
 )
 from src.database.db import DatabaseManager
+from src.ui.fonts import FONT_PRESETS
 from src.ui.icon_cache import IconCache
 
 THEME_OPTIONS: tuple[tuple[str, str], ...] = (
@@ -78,7 +79,7 @@ class SettingsPage(QWidget):
 
     token_saved = Signal()
     request_download_assets = Signal()
-    appearance_changed = Signal(str, float)  # theme, font_scale
+    appearance_changed = Signal(str, float, str)  # theme, font_scale, font_preset
     data_changed = Signal()
 
     def __init__(self, db: DatabaseManager, icons: IconCache) -> None:
@@ -133,6 +134,11 @@ class SettingsPage(QWidget):
             self.scale_combo.addItem(lbl, code)
         self.scale_combo.currentIndexChanged.connect(self._on_appearance_changed)
 
+        self.font_preset_combo = QComboBox()
+        for code, lbl, _ui, _disp in FONT_PRESETS:
+            self.font_preset_combo.addItem(lbl, code)
+        self.font_preset_combo.currentIndexChanged.connect(self._on_appearance_changed)
+
         self.startup_tab_combo = QComboBox()
         for code, lbl in STARTUP_TAB_OPTIONS:
             self.startup_tab_combo.addItem(lbl, code)
@@ -141,8 +147,10 @@ class SettingsPage(QWidget):
         row_ui.addWidget(QLabel("Тема:"))
         row_ui.addWidget(self.theme_combo, 1)
         row_ui.addWidget(QLabel("Шрифт:"))
+        row_ui.addWidget(self.font_preset_combo, 2)
+        row_ui.addWidget(QLabel("Размер:"))
         row_ui.addWidget(self.scale_combo, 1)
-        row_ui.addWidget(QLabel("Стартовая вкладка:"))
+        row_ui.addWidget(QLabel("Старт:"))
         row_ui.addWidget(self.startup_tab_combo, 1)
         u_lay.addLayout(row_ui)
 
@@ -329,9 +337,11 @@ class SettingsPage(QWidget):
     def _on_appearance_changed(self) -> None:
         theme = str(self.theme_combo.currentData() or "dark")
         scale = float(self.scale_combo.currentData() or "1.0")
+        font_preset = str(self.font_preset_combo.currentData() or "manrope_exo")
         self.db.set_meta("ui_theme", theme)
         self.db.set_meta("ui_font_scale", str(scale))
-        self.appearance_changed.emit(theme, scale)
+        self.db.set_meta("ui_font_preset", font_preset)
+        self.appearance_changed.emit(theme, scale, font_preset)
 
     def _on_startup_tab_changed(self) -> None:
         val = str(self.startup_tab_combo.currentData() or "0")
@@ -461,11 +471,13 @@ class SettingsPage(QWidget):
         # Восстанавливаем UI-контролы оформления и автоматизации без рекурсивных сигналов
         saved_theme = self.db.get_meta("ui_theme", "dark")
         saved_scale = self.db.get_meta("ui_font_scale", "1.0")
+        saved_font = self.db.get_meta("ui_font_preset", "manrope_exo")
         saved_tab = self.db.get_meta("startup_tab_index", "0")
 
         for combo, target in (
             (self.theme_combo, saved_theme),
             (self.scale_combo, saved_scale),
+            (self.font_preset_combo, saved_font),
             (self.startup_tab_combo, saved_tab),
         ):
             combo.blockSignals(True)

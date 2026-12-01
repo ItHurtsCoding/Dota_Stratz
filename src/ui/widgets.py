@@ -101,7 +101,9 @@ class TierBadgeDelegate(QStyledItemDelegate):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
 
         if option.state & QStyle.StateFlag.State_Selected:
-            painter.fillRect(option.rect, QColor("#243952"))
+            painter.fillRect(option.rect, QColor("#21344a"))
+        elif option.state & QStyle.StateFlag.State_MouseOver:
+            painter.fillRect(option.rect, QColor("#1a2636"))
 
         tier = str(index.data() or "").strip()
         if tier in TIER_COLORS:
@@ -132,7 +134,9 @@ class WinRateBarDelegate(QStyledItemDelegate):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
 
         if option.state & QStyle.StateFlag.State_Selected:
-            painter.fillRect(option.rect, QColor("#243952"))
+            painter.fillRect(option.rect, QColor("#21344a"))
+        elif option.state & QStyle.StateFlag.State_MouseOver:
+            painter.fillRect(option.rect, QColor("#1a2636"))
 
         text = str(index.data() or "")
         wr_val = index.data(Qt.ItemDataRole.UserRole)

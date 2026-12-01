@@ -3,7 +3,7 @@ from __future__ import annotations
 import ctypes
 import sys
 
-from PySide6.QtGui import QIcon
+from PySide6.QtGui import QColor, QIcon, QPalette
 from PySide6.QtWidgets import QApplication
 
 from src.config import APP_ICON_ICO, APP_ICON_PNG
@@ -34,6 +34,20 @@ def _load_app_icon() -> QIcon:
 def main() -> int:
     _set_windows_app_id()
     app = QApplication(sys.argv)
+    app.setStyle("Fusion")
+    # Задаём нейтральную тёмную палитру, чтобы акцентный цвет Windows 11 (часто фиолетовый) не просвечивал на hover
+    pal = app.palette()
+    pal.setColor(QPalette.ColorRole.Window, QColor("#0f141b"))
+    pal.setColor(QPalette.ColorRole.Base, QColor("#131a23"))
+    pal.setColor(QPalette.ColorRole.AlternateBase, QColor("#17202c"))
+    pal.setColor(QPalette.ColorRole.Text, QColor("#e6edf3"))
+    pal.setColor(QPalette.ColorRole.WindowText, QColor("#e6edf3"))
+    pal.setColor(QPalette.ColorRole.Button, QColor("#1d2836"))
+    pal.setColor(QPalette.ColorRole.ButtonText, QColor("#e6edf3"))
+    pal.setColor(QPalette.ColorRole.Highlight, QColor("#21344a"))
+    pal.setColor(QPalette.ColorRole.HighlightedText, QColor("#ffffff"))
+    pal.setColor(QPalette.ColorRole.Link, QColor("#58c4dc"))
+    app.setPalette(pal)
     app.setApplicationName("Dota2MetaTracker")
     load_app_fonts(app)
 

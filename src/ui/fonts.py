@@ -8,13 +8,33 @@ from src.config import FONTS_DIR
 UI_FONT_FAMILY = "Manrope"
 DISPLAY_FONT_FAMILY = "Exo 2"
 
+# Кураторский набор шрифтов с отличной кириллицей (все встроены в assets/fonts/)
+FONT_PRESETS: tuple[tuple[str, str, str, str], ...] = (
+    ("manrope_exo", "Manrope + Exo 2 (киберспорт)", "Manrope", "Exo 2"),
+    ("inter", "Inter (эталон дашбордов)", "Inter", "Inter"),
+    ("onest", "Onest (мягкая кириллица)", "Onest", "Onest"),
+    ("rubik", "Rubik (игровой UI)", "Rubik", "Rubik"),
+    ("golos", "Golos Text (чёткий русский)", "Golos Text", "Golos Text"),
+    ("ibm_plex", "IBM Plex Sans (Data Science)", "IBM Plex Sans", "IBM Plex Sans"),
+)
+FONT_PRESETS_BY_KEY: dict[str, tuple[str, str, str, str]] = {p[0]: p for p in FONT_PRESETS}
+
 _LOADED = False
 
 
-def load_app_fonts(app: QApplication | None = None) -> tuple[str, str]:
+def resolve_font_preset(preset_key: str = "manrope_exo") -> tuple[str, str]:
+    """Возвращает пару (ui_family, display_family) для выбранного пресета шрифта."""
+    entry = FONT_PRESETS_BY_KEY.get(preset_key) or FONT_PRESETS[0]
+    return entry[2], entry[3]
+
+
+def load_app_fonts(
+    app: QApplication | None = None,
+    preset_key: str = "manrope_exo",
+) -> tuple[str, str]:
     """
-    Регистрирует встроенные TTF-шрифты (Manrope + Exo 2) из assets/fonts/
-    в Qt QFontDatabase и применяет базовый шрифт к QApplication.
+    Регистрирует все встроенные TTF-шрифты из assets/fonts/ в Qt QFontDatabase
+    и применяет выбранный базовый шрифт к QApplication.
     """
     global _LOADED
     loaded_families: set[str] = set()
@@ -26,9 +46,10 @@ def load_app_fonts(app: QApplication | None = None) -> tuple[str, str]:
                 loaded_families.update(QFontDatabase.applicationFontFamilies(fid))
         _LOADED = True
 
+    want_ui, want_disp = resolve_font_preset(preset_key)
     all_families = set(QFontDatabase.families()) | loaded_families
-    ui_family = UI_FONT_FAMILY if UI_FONT_FAMILY in all_families else "Segoe UI"
-    display_family = DISPLAY_FONT_FAMILY if DISPLAY_FONT_FAMILY in all_families else ui_family
+    ui_family = want_ui if want_ui in all_families else (UI_FONT_FAMILY if UI_FONT_FAMILY in all_families else "Segoe UI")
+    display_family = want_disp if want_disp in all_families else ui_family
 
     target_app = app or QApplication.instance()
     if isinstance(target_app, QApplication):

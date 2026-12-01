@@ -163,13 +163,14 @@ class MainWindow(QMainWindow):
 
         self.setWindowTitle(f"Dota 2 Meta & Team Tracker v{APP_VERSION}")
         self.resize(1420, 860)
-        load_app_fonts()
         saved_theme = self.db.get_meta("ui_theme", "dark")
+        saved_font = self.db.get_meta("ui_font_preset", "manrope_exo")
+        load_app_fonts(preset_key=saved_font)
         try:
             saved_scale = float(self.db.get_meta("ui_font_scale", "1.0"))
         except ValueError:
             saved_scale = 1.0
-        self.setStyleSheet(build_stylesheet(saved_theme, saved_scale))
+        self.setStyleSheet(build_stylesheet(saved_theme, saved_scale, saved_font))
         for icon_path in (APP_ICON_ICO, APP_ICON_PNG):
             if icon_path.exists():
                 self.setWindowIcon(QIcon(str(icon_path)))
@@ -402,9 +403,12 @@ class MainWindow(QMainWindow):
         self._switch_page(start_tab)
         central.setFocus()
 
-    def _apply_appearance(self, theme: str, font_scale: float) -> None:
-        self.setStyleSheet(build_stylesheet(theme, font_scale))
-        self.status_bar.showMessage(f"Оформление обновлено (тема: {theme}, масштаб: {int(font_scale * 100)}%).")
+    def _apply_appearance(self, theme: str, font_scale: float, font_preset: str = "manrope_exo") -> None:
+        ui_fam, _disp = load_app_fonts(preset_key=font_preset)
+        self.setStyleSheet(build_stylesheet(theme, font_scale, font_preset))
+        self.status_bar.showMessage(
+            f"Оформление обновлено (тема: {theme}, шрифт: {ui_fam}, масштаб: {int(font_scale * 100)}%)."
+        )
 
     def _restore_saved_mode(self) -> None:
         saved = self.db.get_meta("selected_game_mode", "ALL_PICK_RANKED")

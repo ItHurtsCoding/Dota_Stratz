@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
 from src.config import GAME_MODES_BY_CODE, format_season_rank, normalize_steam_id32, steam_id32_to_64
 from src.database.db import DatabaseManager
 from src.models.domain import PlayerModeSummary
+from src.services.team_hero_ds import TeamHeroFitInsight, evaluate_player_pool_for_team
 from src.ui.icon_cache import HERO_ICON_SIZE, IconCache
 from src.ui.widgets import NumericTableItem, TopStartComboBox, WinRateBarDelegate
 
@@ -164,10 +165,11 @@ class PlayerProfileCard(QFrame):
         if summary.match_count > 0:
             wr_col = "#56e37a" if summary.win_rate >= 52.0 else ("#ff7b7b" if summary.win_rate <= 47.0 else "#9fb0c7")
             self.stats_lbl.setStyleSheet(f"color: {wr_col}; font-size: 12px; font-weight: 600;")
-            self.stats_lbl.setText(f"WR {summary.win_rate:.1f}%  ·  {summary.match_count:,} игр".replace(",", " "))
+            self.stats_lbl.setText(f"Винрейт {summary.win_rate:.1f}%")
+            self.stats_lbl.setToolTip(f"Всего в режиме: {summary.match_count:,} игр".replace(",", " "))
         else:
             self.stats_lbl.setStyleSheet("color: #8798b0; font-size: 12px;")
-            self.stats_lbl.setText("Нет игр в этом режиме")
+            self.stats_lbl.setText("Нет игр в режиме")
 
         if summary.selected_hero_id > 0 and summary.selected_hero_name:
             path = self.icons.assets.get_hero_icon_path(summary.selected_hero_internal_name)
@@ -176,14 +178,11 @@ class PlayerProfileCard(QFrame):
             else:
                 self.hero_img.clear()
             self.hero_name_lbl.setText(summary.selected_hero_name)
-            parts: list[str] = []
             if summary.selected_hero_wr is not None and summary.selected_hero_matches > 0:
-                parts.append(f"Личн: {summary.selected_hero_wr:.0f}% ({summary.selected_hero_matches})")
+                exp_tag = "Мейн" if summary.selected_hero_matches >= 80 else ("Уверенно" if summary.selected_hero_matches >= 30 else "Освоен")
+                self.hero_sub_lbl.setText(f"{exp_tag} · {summary.selected_hero_wr:.0f}% WR")
             else:
-                parts.append("Личн: 0 игр")
-            if summary.selected_hero_meta_wr is not None:
-                parts.append(f"Мета: {summary.selected_hero_meta_wr:.1f}%")
-            self.hero_sub_lbl.setText(" · ".join(parts))
+                self.hero_sub_lbl.setText("Новый герой в пуле")
         else:
             path = self.icons.assets.get_hero_icon_path(summary.top_hero_internal_name)
             if path:
@@ -191,7 +190,7 @@ class PlayerProfileCard(QFrame):
             else:
                 self.hero_img.clear()
             self.hero_name_lbl.setText("Пик не выбран")
-            self.hero_sub_lbl.setText(f"Топ: {summary.top_hero_name}")
+            self.hero_sub_lbl.setText(f"Мейн: {summary.top_hero_name}")
 
     def mousePressEvent(self, event: QMouseEvent) -> None:
         if event.button() == Qt.MouseButton.LeftButton:
@@ -548,6 +547,9 @@ class TeamPage(QWidget):
         self._heroes_loaded_in_combo = False
         self._all_heroes_cache = []
         self._current_selected_hero_id = 0
+        self._preview_hero_id = 0
+        self._ds_insights: dict[int, TeamHeroFitInsight] = {}
+        self._slot_map_cache: dict[int, PlayerModeSummary] = {}
         self._build_ui()
 
     def _build_ui(self) -> None:
@@ -618,7 +620,7 @@ class TeamPage(QWidget):
         self.clear_pick_btn.setObjectName("GhostButton")
         self.clear_pick_btn.clicked.connect(self._clear_selected_hero)
 
-        hint_lbl = QLabel("Enter — выбрать · или 2× клик в пуле ниже")
+        hint_lbl = QLabel("Клик по строке — DS-анализ связок · 2× клик — выбрать в пик")
         hint_lbl.setObjectName("MutedLabel")
 
         p_lay.addWidget(self.picker_lbl)
@@ -629,33 +631,81 @@ class TeamPage(QWidget):
         p_lay.addWidget(hint_lbl)
         root.addWidget(picker_card)
 
-        # Таблица пула героев выбранного игрока (сравнение Личный WR % vs Мета WR %)
-        self.heroes_table = QTableWidget(0, 6)
+        # Компактная Data Science карточка: «Насколько этот герой подходит команде?»
+        self.ds_hero_card = QFrame()
+        self.ds_hero_card.setObjectName("Card")
+        ds_lay = QHBoxLayout(self.ds_hero_card)
+        ds_lay.setContentsMargins(14, 10, 14, 10)
+        ds_lay.setSpacing(14)
+
+        self.ds_hero_icon = QLabel()
+        self.ds_hero_icon.setFixedSize(58, 33)
+        self.ds_hero_icon.setScaledContents(True)
+
+        ds_left = QVBoxLayout()
+        ds_left.setSpacing(4)
+        ds_top_row = QHBoxLayout()
+        ds_top_row.setSpacing(8)
+        self.ds_hero_title = QLabel("Анализ героя для команды")
+        self.ds_hero_title.setStyleSheet("color: #f0f4f8; font-size: 14px; font-weight: 700;")
+        self.ds_verdict_pill = QLabel("—")
+        self.ds_verdict_pill.setStyleSheet(
+            "background-color: #1c2736; color: #94a3b8; border: 1px solid #2b3b50; "
+            "border-radius: 10px; padding: 2px 9px; font-size: 11px; font-weight: 700;"
+        )
+        ds_top_row.addWidget(self.ds_hero_title)
+        ds_top_row.addWidget(self.ds_verdict_pill)
+        ds_top_row.addStretch(1)
+
+        self.ds_score_sub = QLabel("Выберите героя в таблице ниже, чтобы оценить связки с командой.")
+        self.ds_score_sub.setObjectName("MutedLabel")
+        ds_left.addLayout(ds_top_row)
+        ds_left.addWidget(self.ds_score_sub)
+
+        self.ds_insights_lbl = QLabel("")
+        self.ds_insights_lbl.setWordWrap(True)
+        self.ds_insights_lbl.setStyleSheet("color: #cbd5e1; font-size: 12px; line-height: 1.38;")
+
+        self.ds_pick_btn = QPushButton("Выбрать в пик")
+        self.ds_pick_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.ds_pick_btn.setVisible(False)
+        self.ds_pick_btn.clicked.connect(self._pick_preview_hero)
+
+        ds_lay.addWidget(self.ds_hero_icon)
+        ds_lay.addLayout(ds_left, 2)
+        ds_lay.addWidget(self.ds_insights_lbl, 4)
+        ds_lay.addWidget(self.ds_pick_btn)
+        root.addWidget(self.ds_hero_card)
+
+        # User-Friendly таблица пула героев (5 понятных колонок без перегруза цифрами)
+        self.heroes_table = QTableWidget(0, 5)
         self.heroes_table.setHorizontalHeaderLabels(
-            ["Герой", "Матчи", "Победы", "Личный WR %", "IMP", "Мета WR %"]
+            ["Герой", "Опыт", "Личный WR", "Связка с командой (DS)", "Вердикт"]
         )
         self.heroes_table.setIconSize(HERO_ICON_SIZE)
         self.heroes_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self.heroes_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self.heroes_table.setSelectionMode(QTableWidget.SelectionMode.SingleSelection)
+        self.heroes_table.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.heroes_table.setMouseTracking(True)
         self.heroes_table.setAlternatingRowColors(True)
         self.heroes_table.setWordWrap(False)
         self.heroes_table.setSortingEnabled(True)
         self.heroes_table.verticalHeader().setVisible(False)
-        self.heroes_table.verticalHeader().setDefaultSectionSize(38)
+        self.heroes_table.verticalHeader().setDefaultSectionSize(40)
 
-        self.heroes_table.setItemDelegateForColumn(3, WinRateBarDelegate(self.heroes_table))
-        self.heroes_table.setItemDelegateForColumn(5, WinRateBarDelegate(self.heroes_table))
+        self.heroes_table.setItemDelegateForColumn(2, WinRateBarDelegate(self.heroes_table))
 
         hh = self.heroes_table.horizontalHeader()
         hh.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         hh.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
-        hh.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
-        hh.setSectionResizeMode(3, QHeaderView.ResizeMode.Fixed)
-        self.heroes_table.setColumnWidth(3, 120)
-        hh.setSectionResizeMode(4, QHeaderView.ResizeMode.ResizeToContents)
-        hh.setSectionResizeMode(5, QHeaderView.ResizeMode.Fixed)
-        self.heroes_table.setColumnWidth(5, 120)
+        hh.setSectionResizeMode(2, QHeaderView.ResizeMode.Fixed)
+        self.heroes_table.setColumnWidth(2, 132)
+        hh.setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
+        hh.setSectionResizeMode(4, QHeaderView.ResizeMode.Fixed)
+        self.heroes_table.setColumnWidth(4, 168)
 
+        self.heroes_table.cellClicked.connect(self._on_pool_hero_clicked)
         self.heroes_table.cellDoubleClicked.connect(self._on_pool_hero_double_clicked)
         root.addWidget(self.heroes_table, 1)
 
@@ -741,6 +791,58 @@ class TeamPage(QWidget):
         self.refresh_from_db(self._current_game_mode)
         self.team_changed.emit()
 
+    def _on_pool_hero_clicked(self, row: int, _col: int) -> None:
+        hero_item = self.heroes_table.item(row, 0)
+        if not hero_item:
+            return
+        hero_id = int(hero_item.data(Qt.ItemDataRole.UserRole) or 0)
+        if hero_id > 0:
+            self._preview_hero_id = hero_id
+            self._render_ds_hero_card(hero_id)
+
+    def _pick_preview_hero(self) -> None:
+        if not self._selected_steam_id or self._preview_hero_id <= 0:
+            return
+        self.db.set_team_member_hero(self._selected_steam_id, self._preview_hero_id)
+        self.refresh_from_db(self._current_game_mode)
+        self.team_changed.emit()
+
+    def _render_ds_hero_card(self, hero_id: int) -> None:
+        ins = self._ds_insights.get(hero_id)
+        if ins is None:
+            self.ds_hero_icon.clear()
+            self.ds_hero_title.setText("Анализ героя для команды")
+            self.ds_verdict_pill.setText("Нет данных")
+            self.ds_verdict_pill.setStyleSheet(
+                "background-color: #1c2736; color: #94a3b8; border: 1px solid #2b3b50; "
+                "border-radius: 10px; padding: 2px 9px; font-size: 11px; font-weight: 700;"
+            )
+            self.ds_score_sub.setText("Выберите героя из пула ниже или обновите статистику команды.")
+            self.ds_insights_lbl.setText("")
+            self.ds_pick_btn.setVisible(False)
+            return
+
+        hpath = self.icons.assets.get_hero_icon_path(ins.hero_internal_name)
+        if hpath:
+            self.ds_hero_icon.setPixmap(QPixmap(str(hpath)))
+        else:
+            self.ds_hero_icon.clear()
+
+        self.ds_hero_title.setText(ins.hero_name)
+        col = ins.verdict_color
+        self.ds_verdict_pill.setText(f"{ins.verdict_label} · {ins.ds_score}/100")
+        self.ds_verdict_pill.setStyleSheet(
+            f"background-color: #141e2b; color: {col}; border: 1px solid {col}; "
+            "border-radius: 10px; padding: 2px 10px; font-size: 11px; font-weight: 700;"
+        )
+        self.ds_score_sub.setText(f"{ins.experience_label} · {ins.meta_label}")
+        self.ds_insights_lbl.setText("\n".join(f"• {line}" for line in ins.highlights))
+
+        is_already_picked = (hero_id == self._current_selected_hero_id)
+        self.ds_pick_btn.setVisible(True)
+        self.ds_pick_btn.setEnabled(not is_already_picked)
+        self.ds_pick_btn.setText("Выбран в пик" if is_already_picked else "Выбрать в пик")
+
     def _on_pool_hero_double_clicked(self, row: int, _col: int) -> None:
         if not self._selected_steam_id:
             return
@@ -768,47 +870,87 @@ class TeamPage(QWidget):
             self.hero_combo.blockSignals(False)
 
         stats = self.db.get_player_hero_stats(summary.steam_account_id, self._current_game_mode, limit=120)
+
+        # Считаем DS-оценку каждого героя с учётом текущих пиков тиммейтов и истории 500+ матчей
+        teammate_picks: list[tuple[str, int, str]] = [
+            (
+                m.custom_name or m.persona_name or str(m.steam_account_id),
+                m.selected_hero_id,
+                m.selected_hero_name,
+            )
+            for m in self._slot_map_cache.values()
+            if m.steam_account_id != summary.steam_account_id and m.selected_hero_id > 0
+        ]
+        self._ds_insights = evaluate_player_pool_for_team(
+            db=self.db,
+            player=summary,
+            pool=stats,
+            teammate_picks=teammate_picks,
+            game_mode=self._current_game_mode,
+        )
+
         self.heroes_table.setSortingEnabled(False)
         self.heroes_table.setRowCount(len(stats))
 
         for i, hs in enumerate(stats):
+            ins = self._ds_insights.get(hs.hero_id)
+            tip = "\n".join(ins.highlights) if ins else ""
+
             hero_item = QTableWidgetItem(self.icons.hero_icon(hs.hero_internal_name), hs.hero_name)
             hero_item.setData(Qt.ItemDataRole.UserRole, hs.hero_id)
+            hero_item.setToolTip(tip)
             if hs.hero_id == summary.selected_hero_id:
                 hero_item.setForeground(QColor("#f0b429"))
 
-            mc_item = NumericTableItem(str(hs.match_count), hs.match_count)
-            mc_item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            exp_txt = f"{hs.match_count} игр · {ins.experience_label}" if ins else f"{hs.match_count} игр"
+            exp_item = NumericTableItem(exp_txt, hs.match_count)
+            exp_item.setForeground(QColor("#cbd5e1" if hs.match_count >= 30 else "#8798b0"))
+            exp_item.setToolTip(tip)
 
-            wc_item = NumericTableItem(str(hs.win_count), hs.win_count)
-            wc_item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-
-            wr_item = NumericTableItem(f"{hs.win_rate:.1f}%", hs.win_rate)
+            wr_item = NumericTableItem(f"{hs.win_rate:.0f}%", hs.win_rate)
             wr_item.setData(Qt.ItemDataRole.UserRole, hs.win_rate)
+            wr_item.setToolTip(
+                f"Личный WR: {hs.win_rate:.1f}% ({hs.win_count}В–{hs.match_count - hs.win_count}П) · "
+                f"Надёжный Bayes WR: {ins.bayes_wr:.1f}%" if ins else ""
+            )
 
-            imp_item = NumericTableItem(f"{hs.imp:+.1f}", hs.imp)
-            imp_item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-            if hs.imp > 0:
-                imp_item.setForeground(QColor("#56e37a"))
-            elif hs.imp < 0:
-                imp_item.setForeground(QColor("#ff7b7b"))
-
-            if hs.meta_win_rate is not None:
-                meta_item = NumericTableItem(f"{hs.meta_win_rate:.1f}%", hs.meta_win_rate)
-                meta_item.setData(Qt.ItemDataRole.UserRole, hs.meta_win_rate)
+            syn_txt = ins.synergy_short if ins else "—"
+            syn_item = NumericTableItem(syn_txt, ins.synergy_score if ins else 0.0)
+            syn_item.setToolTip(tip)
+            if syn_txt.startswith(("Топ связка", "В стаке тяжело")):
+                syn_item.setForeground(QColor("#ff7b7b" if syn_txt.startswith("В стаке тяжело") else "#56e37a"))
+            elif syn_txt.startswith(("Сыгран с", "С ", "Любит ", "Сильно с")):
+                syn_item.setForeground(QColor("#56e37a" if (ins and ins.synergy_score >= 3.0) else "#7dd3fc"))
+            elif ins and ins.synergy_score >= 3.0:
+                syn_item.setForeground(QColor("#56e37a"))
+            elif ins and ins.synergy_score <= -3.0:
+                syn_item.setForeground(QColor("#ff7b7b"))
             else:
-                meta_item = NumericTableItem("—", -1.0)
+                syn_item.setForeground(QColor("#94a3b8"))
+
+            verdict_txt = ins.verdict_label if ins else "—"
+            verdict_item = NumericTableItem(verdict_txt, ins.ds_score if ins else 0.0)
+            verdict_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+            verdict_item.setToolTip(tip)
+            if ins:
+                verdict_item.setForeground(QColor(ins.verdict_color))
 
             self.heroes_table.setItem(i, 0, hero_item)
-            self.heroes_table.setItem(i, 1, mc_item)
-            self.heroes_table.setItem(i, 2, wc_item)
-            self.heroes_table.setItem(i, 3, wr_item)
-            self.heroes_table.setItem(i, 4, imp_item)
-            self.heroes_table.setItem(i, 5, meta_item)
+            self.heroes_table.setItem(i, 1, exp_item)
+            self.heroes_table.setItem(i, 2, wr_item)
+            self.heroes_table.setItem(i, 3, syn_item)
+            self.heroes_table.setItem(i, 4, verdict_item)
 
         self.heroes_table.setSortingEnabled(True)
         self.heroes_table.sortItems(1, Qt.SortOrder.DescendingOrder)
         self._apply_pool_table_filter(self.hero_search_input.text())
+
+        # Обновляем верхнюю DS-карточку: приоритетно выбранный пик, иначе лучший в пуле
+        if summary.selected_hero_id in self._ds_insights:
+            self._preview_hero_id = summary.selected_hero_id
+        elif self._preview_hero_id not in self._ds_insights:
+            self._preview_hero_id = stats[0].hero_id if stats else 0
+        self._render_ds_hero_card(self._preview_hero_id)
 
     def refresh_from_db(self, game_mode: str) -> None:
         self._current_game_mode = game_mode
@@ -840,6 +982,7 @@ class TeamPage(QWidget):
             self._selected_steam_id = next(iter(slot_map.values())).steam_account_id if slot_map else None
 
         # Обновляем 5 карточек
+        self._slot_map_cache = slot_map
         selected_summary: PlayerModeSummary | None = None
         for slot in range(1, 6):
             player = slot_map.get(slot)
@@ -848,16 +991,13 @@ class TeamPage(QWidget):
             if is_sel:
                 selected_summary = player
 
-        # Сводка драфта по выбранным героям команды
+        # Чистая сводка без перегруза цифрами
         picks = [p for p in slot_map.values() if p.selected_hero_id > 0]
-        personal_wrs = [p.selected_hero_wr for p in picks if p.selected_hero_wr is not None and p.selected_hero_matches > 0]
-        meta_wrs = [p.selected_hero_meta_wr for p in picks if p.selected_hero_meta_wr is not None]
-
-        parts = [f"Игроков: {len(slot_map)}/5", f"Выбрано героев: {len(picks)}/5"]
-        if personal_wrs:
-            parts.append(f"Средний личный WR пика: {sum(personal_wrs) / len(personal_wrs):.1f}%")
-        if meta_wrs:
-            parts.append(f"Средний мета WR пика: {sum(meta_wrs) / len(meta_wrs):.1f}%")
+        parts = [f"Состав: {len(slot_map)}/5", f"Выбрано пиков: {len(picks)}/5"]
+        if picks:
+            parts.append("Связки и DS-вердикт учитывают выбранных героев команды и историю ваших матчей")
+        else:
+            parts.append("Выберите героев тиммейтам — DS сразу оценит командные связки")
         self.draft_summary_lbl.setText("  ·  ".join(parts))
 
         if selected_summary is not None:

@@ -233,8 +233,24 @@ QLineEdit:focus, QComboBox:focus {
 QComboBox QAbstractItemView {
     background-color: #151d28;
     color: #e6edf3;
-    selection-background-color: #273a52;
+    selection-background-color: #21344a;
+    selection-color: #ffffff;
     border: 1px solid #2d3b4e;
+    outline: none;
+}
+
+QComboBox QAbstractItemView::item {
+    padding: 5px 8px;
+    background-color: transparent;
+    color: #e6edf3;
+}
+
+QComboBox QAbstractItemView::item:hover,
+QComboBox QAbstractItemView::item:selected,
+QListView::item:hover,
+QListView::item:selected {
+    background-color: #1e2e42;
+    color: #ffffff;
 }
 
 QTableWidget {
@@ -243,16 +259,29 @@ QTableWidget {
     gridline-color: #1f2a38;
     border: 1px solid #243040;
     border-radius: 8px;
-    selection-background-color: #243952;
+    selection-background-color: #21344a;
     selection-color: #ffffff;
+    outline: none;
 }
 
 QTableWidget::item {
     padding: 2px 6px;
+    border: none;
 }
 
 QTableWidget::item:hover {
-    background-color: #1d2b3d;
+    background-color: #1a2636;
+    color: #f8fafc;
+}
+
+QTableWidget::item:selected,
+QTableWidget::item:selected:hover {
+    background-color: #21344a;
+    color: #ffffff;
+}
+
+QTableWidget::item:focus {
+    outline: none;
 }
 
 QHeaderView::section {
@@ -318,8 +347,14 @@ QStatusBar {
 """
 
 
-def build_stylesheet(theme: str = "dark", font_scale: float = 1.0) -> str:
-    """Генерирует QSS для выбранной темы (dark / oled / light) и масштаба шрифта (0.9 / 1.0 / 1.15)."""
+def build_stylesheet(
+    theme: str = "dark",
+    font_scale: float = 1.0,
+    font_preset: str = "manrope_exo",
+) -> str:
+    """Генерирует QSS для выбранной темы (dark / oled / light), масштаба и семейства шрифта."""
+    from src.ui.fonts import resolve_font_preset
+
     scale = max(0.85, min(1.25, float(font_scale)))
     base_px = int(round(13 * scale))
     title_px = int(round(15 * scale))
@@ -327,6 +362,11 @@ def build_stylesheet(theme: str = "dark", font_scale: float = 1.0) -> str:
     muted_px = int(round(12 * scale))
 
     qss = DARK_STYLESHEET
+    ui_fam, disp_fam = resolve_font_preset(font_preset)
+    if ui_fam != "Manrope":
+        qss = qss.replace('"Manrope"', f'"{ui_fam}"')
+    if disp_fam != "Exo 2":
+        qss = qss.replace('"Exo 2"', f'"{disp_fam}"')
     if theme == "oled":
         replacements = {
             "#0f141b": "#05070a",
