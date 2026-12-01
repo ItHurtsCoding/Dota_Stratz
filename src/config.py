@@ -8,7 +8,7 @@ from pathlib import Path
 from dotenv import load_dotenv, set_key
 
 # Версия приложения (с каждым новым изменением +0.0.1; после 1.0.10 -> 1.1.0)
-APP_VERSION = "1.1.7"
+APP_VERSION = "1.1.8"
 
 # Корневая директория проекта (E:\stratz)
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -106,11 +106,11 @@ BRACKET_TO_BASIC_BRACKET: dict[str, str] = {
 # Фильтр позиций (STRATZ MatchPlayerPositionType)
 POSITION_OPTIONS: tuple[tuple[str, str], ...] = (
     ("ALL", "Все позиции"),
-    ("POSITION_1", "Pos 1 (Керри)"),
-    ("POSITION_2", "Pos 2 (Мид)"),
-    ("POSITION_3", "Pos 3 (Оффлейн)"),
-    ("POSITION_4", "Pos 4 (Софт-саппорт)"),
-    ("POSITION_5", "Pos 5 (Хард-саппорт)"),
+    ("POSITION_1", "Pos 1 (Carry)"),
+    ("POSITION_2", "Pos 2 (Mid)"),
+    ("POSITION_3", "Pos 3 (Offlane)"),
+    ("POSITION_4", "Pos 4 (Soft Support)"),
+    ("POSITION_5", "Pos 5 (Hard Support)"),
 )
 
 PRIMARY_ATTR_MAP: dict[str, str] = {

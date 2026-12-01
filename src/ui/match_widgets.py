@@ -40,11 +40,11 @@ LANE_BADGE_SPEC: dict[str, tuple[str, str, str, str]] = {
 }
 
 ROLE_COLORS: dict[str, tuple[str, str]] = {
-    "POSITION_1": ("Pos 1", "#4da6ff"),
-    "POSITION_2": ("Pos 2", "#4cd9b0"),
-    "POSITION_3": ("Pos 3", "#f09a36"),
-    "POSITION_4": ("Pos 4", "#e05858"),
-    "POSITION_5": ("Pos 5", "#56d97a"),
+    "POSITION_1": ("Pos 1 · Carry", "#4da6ff"),
+    "POSITION_2": ("Pos 2 · Mid", "#4cd9b0"),
+    "POSITION_3": ("Pos 3 · Offlane", "#f09a36"),
+    "POSITION_4": ("Pos 4 · Soft Support", "#e05858"),
+    "POSITION_5": ("Pos 5 · Hard Support", "#56d97a"),
 }
 
 

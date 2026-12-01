@@ -25,19 +25,19 @@ from src.ui.icon_cache import HERO_ICON_SIZE, IconCache
 from src.ui.widgets import NumericTableItem, TopStartComboBox, WinRateBarDelegate
 
 SLOT_TITLES: dict[int, str] = {
-    1: "POS 1 · Керри",
-    2: "POS 2 · Мид",
-    3: "POS 3 · Оффлейн",
-    4: "POS 4 · Саппорт",
-    5: "POS 5 · Саппорт",
+    1: "POS 1 · Carry",
+    2: "POS 2 · Mid",
+    3: "POS 3 · Offlane",
+    4: "POS 4 · Soft Support",
+    5: "POS 5 · Hard Support",
 }
 
 SLOT_SHORT_ROLES: dict[int, str] = {
-    1: "Керри",
-    2: "Мид",
-    3: "Оффлейн",
-    4: "Саппорт",
-    5: "Саппорт",
+    1: "Carry",
+    2: "Mid",
+    3: "Offlane",
+    4: "Soft Support",
+    5: "Hard Support",
 }
 
 

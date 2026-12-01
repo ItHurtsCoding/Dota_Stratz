@@ -36,21 +36,21 @@ from src.ui.widgets import NumericTableItem, TierBadgeDelegate, WinRateBarDelega
 
 ROLE_PILLS: tuple[tuple[str, str], ...] = (
     ("ALL", "Все роли"),
-    ("POSITION_1", "Pos 1 · Керри"),
-    ("POSITION_2", "Pos 2 · Мид"),
-    ("POSITION_3", "Pos 3 · Оффлейн"),
-    ("POSITION_4", "Pos 4 · Саппорт"),
-    ("POSITION_5", "Pos 5 · Хард-сап"),
+    ("POSITION_1", "Pos 1 · Carry"),
+    ("POSITION_2", "Pos 2 · Mid"),
+    ("POSITION_3", "Pos 3 · Offlane"),
+    ("POSITION_4", "Pos 4 · Soft Support"),
+    ("POSITION_5", "Pos 5 · Hard Support"),
 )
 
 TIER_RANK: dict[str, int] = {"S": 5, "A": 4, "B": 3, "C": 2, "D": 1, "": 0}
 
 POS_RU_SHORT: dict[str, str] = {
-    "POSITION_1": "Керри (Pos 1)",
-    "POSITION_2": "Мид (Pos 2)",
-    "POSITION_3": "Оффлейн (Pos 3)",
-    "POSITION_4": "Саппорт (Pos 4)",
-    "POSITION_5": "Хард-сап (Pos 5)",
+    "POSITION_1": "Carry (Pos 1)",
+    "POSITION_2": "Mid (Pos 2)",
+    "POSITION_3": "Offlane (Pos 3)",
+    "POSITION_4": "Soft Support (Pos 4)",
+    "POSITION_5": "Hard Support (Pos 5)",
 }
 
 TIER_BAND_SPEC: tuple[tuple[str, str, str, str], ...] = (

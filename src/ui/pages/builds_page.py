@@ -21,11 +21,11 @@ from src.models.domain import HeroProBuild
 from src.ui.icon_cache import HERO_ICON_SIZE, IconCache
 
 BUILD_ROLES: tuple[tuple[str, str], ...] = (
-    ("POSITION_1", "Pos 1 · Керри"),
-    ("POSITION_2", "Pos 2 · Мид"),
-    ("POSITION_3", "Pos 3 · Оффлейн"),
-    ("POSITION_4", "Pos 4 · Саппорт"),
-    ("POSITION_5", "Pos 5 · Саппорт"),
+    ("POSITION_1", "Pos 1 · Carry"),
+    ("POSITION_2", "Pos 2 · Mid"),
+    ("POSITION_3", "Pos 3 · Offlane"),
+    ("POSITION_4", "Pos 4 · Soft Support"),
+    ("POSITION_5", "Pos 5 · Hard Support"),
 )
 
 BUILD_BRACKETS: tuple[tuple[str, str], ...] = (

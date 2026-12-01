@@ -30,21 +30,21 @@ from src.ui.icon_cache import IconCache
 from src.ui.match_widgets import LANE_BADGE_SPEC, draw_award_badge_pixmap
 from src.ui.widgets import StatCard
 
-# Русские названия ролей для витрины 7k+ меты и нижней панели команды
+# Названия позиций для витрины 7k+ меты и нижней панели команды
 OVERVIEW_ROLES: tuple[tuple[str, str, str], ...] = (
-    ("POSITION_1", "Керри", "#60a5fa"),
-    ("POSITION_2", "Мидер", "#38bdf8"),
-    ("POSITION_3", "Оффлейн", "#f59e0b"),
-    ("POSITION_4", "Саппорт", "#f472b6"),
-    ("POSITION_5", "Саппорт", "#34d399"),
+    ("POSITION_1", "Carry", "#60a5fa"),
+    ("POSITION_2", "Mid", "#38bdf8"),
+    ("POSITION_3", "Offlane", "#f59e0b"),
+    ("POSITION_4", "Soft Support", "#f472b6"),
+    ("POSITION_5", "Hard Support", "#34d399"),
 )
 
 SLOT_ROLE_NAMES: dict[int, str] = {
-    1: "Керри",
-    2: "Мидер",
-    3: "Оффлейн",
-    4: "Саппорт",
-    5: "Саппорт",
+    1: "Carry",
+    2: "Mid",
+    3: "Offlane",
+    4: "Soft Support",
+    5: "Hard Support",
 }
 
 TIER_STYLES: dict[str, tuple[str, str]] = {
@@ -581,7 +581,7 @@ class OverviewPage(QWidget):
             t1.setStyleSheet("font-size: 14px; font-weight: 700; color: #e2e8f0;")
             t2 = QLabel(
                 "Нажмите «Обновить 7k+ (2 запроса)» выше — мы загрузим Топ-10 героев на каждую роль "
-                "(Керри, Мидер, Оффлейн, Саппорт, Саппорт) и их популярные сборки всего за 2 запроса STRATZ."
+                "(Carry, Mid, Offlane, Soft Support, Hard Support) и их популярные сборки всего за 2 запроса STRATZ."
             )
             t2.setAlignment(Qt.AlignmentFlag.AlignCenter)
             t2.setObjectName("MutedLabel")

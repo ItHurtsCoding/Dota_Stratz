@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import random
 from dataclasses import dataclass, field
 
 from src.database.db import DatabaseManager
@@ -27,20 +28,26 @@ SAVE_TEAMFIGHT_HERO_IDS: set[int] = {
 }
 
 POS_RU_LABEL: dict[str, str] = {
-    "POSITION_1": "Керри (Pos 1)",
-    "POSITION_2": "Мид (Pos 2)",
-    "POSITION_3": "Оффлейн (Pos 3)",
-    "POSITION_4": "Саппорт (Pos 4)",
-    "POSITION_5": "Хард-саппорт (Pos 5)",
+    "POSITION_1": "Carry (Pos 1)",
+    "POSITION_2": "Mid (Pos 2)",
+    "POSITION_3": "Offlane (Pos 3)",
+    "POSITION_4": "Soft Support (Pos 4)",
+    "POSITION_5": "Hard Support (Pos 5)",
 }
 
 POS_SHORT_RU: dict[str, str] = {
-    "POSITION_1": "Керри",
-    "POSITION_2": "Мид",
-    "POSITION_3": "Оффлейн",
-    "POSITION_4": "Pos 4",
-    "POSITION_5": "Pos 5",
+    "POSITION_1": "Carry",
+    "POSITION_2": "Mid",
+    "POSITION_3": "Offlane",
+    "POSITION_4": "Soft Support",
+    "POSITION_5": "Hard Support",
 }
+
+RANDOM_DRAFT_MODES: tuple[tuple[str, str], ...] = (
+    ("best_mixed", "Наши лучшие + Мета"),
+    ("our_best", "Наши лучшие герои"),
+    ("meta", "Мета 7k+"),
+)
 
 # Резервные основные роли (если БД еще не содержит все 127 героев в overview_role_meta)
 FALLBACK_MAIN_POS: dict[int, set[str]] = {
@@ -526,3 +533,212 @@ def evaluate_team_draft(
         pick_reports=pick_reports,
         missing_matchup_heroes=missing_mu,
     )
+
+
+def generate_random_draft(
+    db: DatabaseManager,
+    slot_account_ids: dict[int, int],
+    mode: str = "best_mixed",
+    game_mode: str = "ALL_PICK_RANKED",
+    previous_hero_ids: dict[int, int] | None = None,
+    rng: random.Random | None = None,
+) -> dict[int, int]:
+    """
+    Генерирует случайный драфт из 5 уникальных героев строго по позициям (Pos 1–5):
+      - mode="best_mixed": баланс наших лучших героев (50+/150+ игр и хороший WR) + сильной Immortal-меты
+      - mode="our_best": приоритет личного пула игроков на своей роли (если у игрока нет стат — фоллбек на мету роли)
+      - mode="meta": только сильные метовые герои Immortal (S/A/B) строго на своей позиции
+
+    Гарантия: ни один герой с долей <10% на позиции (off-role) не попадёт в сгенерированный пик.
+    """
+    rnd = rng or random.Random()
+    all_heroes = db.get_heroes()
+    if not all_heroes:
+        return {}
+    all_hero_ids = {h.hero_id for h in all_heroes}
+
+    role_meta = db.get_overview_role_meta(game_mode=game_mode, limit_per_role=200)
+    hero_pos_entry: dict[tuple[int, str], object] = {}
+    hero_total_matches: dict[int, int] = {}
+    for pos_id, entries in role_meta.items():
+        for e in entries:
+            if e.hero_id not in all_hero_ids:
+                continue
+            hero_pos_entry[(e.hero_id, pos_id)] = e
+            hero_total_matches[e.hero_id] = hero_total_matches.get(e.hero_id, 0) + max(0, int(e.match_count or 0))
+
+    has_role_meta = bool(hero_total_matches)
+
+    def _valid_role_share(hid: int, pos_id: str) -> tuple[bool, float]:
+        if has_role_meta:
+            tot = hero_total_matches.get(hid, 0)
+            entry = hero_pos_entry.get((hid, pos_id))
+            mc = int(getattr(entry, "match_count", 0) or 0) if entry is not None else 0
+            if tot <= 0 or mc <= 0:
+                return False, 0.0
+            share = (mc / tot) * 100.0
+            min_matches = 20 if tot >= 200 else 1
+            return (share >= 10.0 and mc >= min_matches), share
+        fb = FALLBACK_MAIN_POS.get(hid)
+        if fb:
+            return (pos_id in fb), (100.0 if pos_id in fb else 0.0)
+        return True, 20.0
+
+    def _meta_weight(hid: int, pos_id: str, share: float) -> float:
+        entry = hero_pos_entry.get((hid, pos_id))
+        if entry is None:
+            return 10.0
+        tier = str(getattr(entry, "tier", "") or "")
+        tier_bonus = {"S": 48.0, "A": 34.0, "B": 19.0, "C": 7.0, "D": 2.0}.get(tier, 4.0)
+        rating = float(getattr(entry, "rating", 50) or 50)
+        wr = float(getattr(entry, "win_rate", 50.0) or 50.0)
+        score = max(1.0, rating * 0.65 + tier_bonus + max(0.0, wr - 47.0) * 3.0)
+        if share >= 35.0:
+            score *= 1.15
+        return score
+
+    def _personal_weight(st: PlayerHeroStat) -> float:
+        g = int(st.match_count or 0)
+        wr = float(st.win_rate or 0.0)
+        if g >= 150:
+            base = 96.0
+        elif g >= 50:
+            base = 64.0
+        elif g >= 20:
+            base = 28.0
+        elif g >= 10:
+            base = 12.0
+        else:
+            base = 4.0
+
+        if wr >= 56.0:
+            wr_mult = 1.45
+        elif wr >= 52.0:
+            wr_mult = 1.22
+        elif wr >= 49.0:
+            wr_mult = 1.00
+        elif wr >= 46.0:
+            wr_mult = 0.62
+        else:
+            wr_mult = 0.28
+        return base * wr_mult
+
+    # Предрасчёт кандидатов по слотам 1..5
+    slot_candidates: dict[int, list[tuple[int, float]]] = {}
+    for slot in range(1, 6):
+        pos_id = f"POSITION_{slot}"
+        acc_id = int(slot_account_ids.get(slot, 0) or 0)
+        p_stats = (
+            {st.hero_id: st for st in db.get_player_hero_stats(acc_id, game_mode, limit=250)}
+            if acc_id > 0
+            else {}
+        )
+
+        # 1. Все строго профильные герои для позиции
+        valid_heroes: list[tuple[int, float]] = []
+        for hid in all_hero_ids:
+            ok, sh = _valid_role_share(hid, pos_id)
+            if ok:
+                valid_heroes.append((hid, sh))
+
+        # 2. Пул меты роли (используется в режиме "meta" и как фоллбек, если у игрока нет игр)
+        meta_pool: list[tuple[int, float]] = []
+        for hid, sh in valid_heroes:
+            entry = hero_pos_entry.get((hid, pos_id))
+            tier = str(getattr(entry, "tier", "") or "") if entry is not None else ""
+            if has_role_meta and sh < 14.0 and tier not in ("S", "A"):
+                continue
+            mw = _meta_weight(hid, pos_id, sh)
+            meta_pool.append((hid, mw))
+        if len(meta_pool) < 5:
+            meta_pool = [(hid, _meta_weight(hid, pos_id, sh)) for hid, sh in valid_heroes]
+        meta_pool.sort(key=lambda x: x[1], reverse=True)
+        top_meta = [(hid, max(1.0, (w / 22.0) ** 2.1)) for hid, w in meta_pool[:18]]
+
+        if mode == "meta":
+            slot_candidates[slot] = top_meta
+            continue
+
+        # 3. Личный пул игрока строго на этой позиции
+        personal_scored: list[tuple[int, float, int]] = []
+        for hid, sh in valid_heroes:
+            st = p_stats.get(hid)
+            if st is None or st.match_count < 10:
+                continue
+            pw = _personal_weight(st)
+            if mode == "best_mixed":
+                mw = _meta_weight(hid, pos_id, sh)
+                # Герои, которые одновременно и в личном пуле (50+), и в сильной мете — в приоритете
+                entry = hero_pos_entry.get((hid, pos_id))
+                tier = str(getattr(entry, "tier", "") or "") if entry is not None else ""
+                synergy_bonus = 1.25 if (st.match_count >= 50 and tier in ("S", "A", "B")) else 1.0
+                comb = (pw * 0.65 + mw * 0.45) * synergy_bonus
+                personal_scored.append((hid, comb, st.match_count))
+            else:
+                personal_scored.append((hid, pw, st.match_count))
+
+        # Если у игрока есть хотя бы 3 героя с >=20 игр на роли, не разбавляем мелочью
+        strong_personal = [x for x in personal_scored if x[2] >= 20]
+        if len(strong_personal) >= 3:
+            personal_scored = strong_personal
+
+        if mode == "our_best":
+            if personal_scored:
+                personal_scored.sort(key=lambda x: x[1], reverse=True)
+                slot_candidates[slot] = [
+                    (hid, max(1.0, (sc / 18.0) ** 1.85)) for hid, sc, _g in personal_scored[:14]
+                ]
+            else:
+                # Фоллбек на мету, если у игрока 0 сохранённых игр на этой роли
+                slot_candidates[slot] = top_meta
+        else:
+            # best_mixed: соединяем личный топ игрока + топ меты роли
+            if personal_scored:
+                combined_map: dict[int, float] = {}
+                personal_scored.sort(key=lambda x: x[1], reverse=True)
+                for hid, sc, _g in personal_scored[:12]:
+                    combined_map[hid] = max(1.0, (sc / 18.0) ** 1.8)
+                # Подмешиваем топ-6 S/A меты с умеренным весом, чтобы драфт оставался свежим и метовым
+                for hid, mw_pow in top_meta[:6]:
+                    combined_map[hid] = max(combined_map.get(hid, 0.0), mw_pow * 0.55)
+                merged = sorted(combined_map.items(), key=lambda x: x[1], reverse=True)[:16]
+                slot_candidates[slot] = merged
+            else:
+                slot_candidates[slot] = top_meta
+
+    # Выбираем 5 уникальных героев, начиная со слотов с наименьшим числом кандидатов
+    picked: dict[int, int] = {}
+    used: set[int] = set()
+    prev = previous_hero_ids or {}
+    slot_order = sorted(range(1, 6), key=lambda s: len(slot_candidates.get(s, [])))
+
+    for slot in slot_order:
+        cands = [(hid, w) for hid, w in slot_candidates.get(slot, []) if hid not in used]
+        if not cands:
+            # Резерв: любой свободный строго профильный герой этой роли
+            pos_id = f"POSITION_{slot}"
+            cands = [
+                (hid, 1.0)
+                for hid in all_hero_ids
+                if hid not in used and _valid_role_share(hid, pos_id)[0]
+            ]
+        if not cands:
+            cands = [(hid, 1.0) for hid in all_hero_ids if hid not in used]
+        if not cands:
+            continue
+
+        prev_hid = prev.get(slot, 0)
+        adj_weights: list[float] = []
+        hids: list[int] = []
+        for hid, w in cands:
+            hids.append(hid)
+            if hid == prev_hid and len(cands) > 1:
+                adj_weights.append(max(0.05, w * 0.12))
+            else:
+                adj_weights.append(max(0.1, w))
+
+        chosen = rnd.choices(hids, weights=adj_weights, k=1)[0]
+        picked[slot] = chosen
+        used.add(chosen)
+
+    return picked

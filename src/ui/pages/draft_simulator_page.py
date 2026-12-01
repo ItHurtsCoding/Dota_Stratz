@@ -3,6 +3,7 @@ from __future__ import annotations
 from PySide6.QtCore import QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QPainter, QPainterPath, QPixmap
 from PySide6.QtWidgets import (
+    QComboBox,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -17,16 +18,22 @@ from PySide6.QtWidgets import (
 
 from src.database.db import DatabaseManager
 from src.models.domain import Hero, PlayerModeSummary
-from src.services.draft_analyzer import DraftEvaluation, DraftSlotInput, evaluate_team_draft
+from src.services.draft_analyzer import (
+    RANDOM_DRAFT_MODES,
+    DraftEvaluation,
+    DraftSlotInput,
+    evaluate_team_draft,
+    generate_random_draft,
+)
 from src.ui.icon_cache import HERO_ICON_SIZE, IconCache
 from src.ui.widgets import TopStartComboBox
 
 DRAFT_ROLE_NAMES: dict[int, tuple[str, str]] = {
-    1: ("Керри", "#60a5fa"),
-    2: ("Мидер", "#38bdf8"),
-    3: ("Оффлейн", "#f59e0b"),
-    4: ("Саппорт", "#f472b6"),
-    5: ("Саппорт", "#34d399"),
+    1: ("Carry", "#60a5fa"),
+    2: ("Mid", "#38bdf8"),
+    3: ("Offlane", "#f59e0b"),
+    4: ("Soft Support", "#f472b6"),
+    5: ("Hard Support", "#34d399"),
 }
 
 
@@ -320,6 +327,42 @@ class DraftSimulatorPage(QWidget):
         title_col.addWidget(sub_lbl)
         top_row.addLayout(title_col, 1)
 
+        self.sync_matchups_btn = QPushButton("Загрузить синергии (1 запрос)")
+        self.sync_matchups_btn.setObjectName("PrimaryButton")
+        self.sync_matchups_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.sync_matchups_btn.clicked.connect(self._emit_sync_matchups)
+
+        top_row.addWidget(self.sync_matchups_btn)
+        root.addLayout(top_row)
+
+        # Компактная панель инструментов: Рандом драфта по критерию + быстрые действия
+        toolbar_row = QHBoxLayout()
+        toolbar_row.setSpacing(8)
+
+        crit_lbl = QLabel("Критерий рандома:")
+        crit_lbl.setObjectName("MutedLabel")
+
+        self.random_mode_combo = QComboBox()
+        self.random_mode_combo.setMinimumWidth(190)
+        for code, label in RANDOM_DRAFT_MODES:
+            self.random_mode_combo.addItem(label, code)
+        self.random_mode_combo.setToolTip(
+            "Выберите, откуда подбирать героев строго по позициям (Carry / Mid / Offlane / Soft Support / Hard Support)"
+        )
+
+        self.random_btn = QPushButton("Рандом драфт")
+        self.random_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.random_btn.setToolTip(
+            "Подобрать 5 случайных уникальных героев строго на свои позиции по выбранному критерию"
+        )
+        self.random_btn.setStyleSheet(
+            "QPushButton { background-color: #163247; color: #7dd3fc; border: 1px solid #38bdf8; "
+            "border-radius: 6px; padding: 6px 14px; font-weight: 700; }"
+            "QPushButton:hover { background-color: #1e4461; color: #bae6fd; }"
+            "QPushButton:pressed { background-color: #112636; }"
+        )
+        self.random_btn.clicked.connect(self._randomize_draft)
+
         self.import_team_btn = QPushButton("Взять из «Команды»")
         self.import_team_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.import_team_btn.clicked.connect(self._import_from_team_picks)
@@ -329,15 +372,13 @@ class DraftSimulatorPage(QWidget):
         self.clear_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.clear_btn.clicked.connect(self._clear_draft)
 
-        self.sync_matchups_btn = QPushButton("Загрузить синергии (1 запрос)")
-        self.sync_matchups_btn.setObjectName("PrimaryButton")
-        self.sync_matchups_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.sync_matchups_btn.clicked.connect(self._emit_sync_matchups)
-
-        top_row.addWidget(self.import_team_btn)
-        top_row.addWidget(self.clear_btn)
-        top_row.addWidget(self.sync_matchups_btn)
-        root.addLayout(top_row)
+        toolbar_row.addWidget(crit_lbl)
+        toolbar_row.addWidget(self.random_mode_combo)
+        toolbar_row.addWidget(self.random_btn)
+        toolbar_row.addStretch(1)
+        toolbar_row.addWidget(self.import_team_btn)
+        toolbar_row.addWidget(self.clear_btn)
+        root.addLayout(toolbar_row)
 
         # ------------------------------------------------------------------
         # 1. Пять карточек выбора героев для каждого игрока команды
@@ -373,6 +414,24 @@ class DraftSimulatorPage(QWidget):
     def _clear_draft(self) -> None:
         for card in self._cards.values():
             card.set_hero_id(0)
+        self._recompute_draft()
+
+    def _randomize_draft(self) -> None:
+        mode = str(self.random_mode_combo.currentData() or "best_mixed")
+        slot_accounts = {slot: card.steam_account_id for slot, card in self._cards.items()}
+        prev_heroes = {slot: card.current_hero_id() for slot, card in self._cards.items()}
+        picked = generate_random_draft(
+            db=self.db,
+            slot_account_ids=slot_accounts,
+            mode=mode,
+            game_mode=self._current_game_mode,
+            previous_hero_ids=prev_heroes,
+        )
+        if not picked:
+            return
+        for slot, hid in picked.items():
+            if slot in self._cards:
+                self._cards[slot].set_hero_id(hid)
         self._recompute_draft()
 
     def _import_from_team_picks(self) -> None:

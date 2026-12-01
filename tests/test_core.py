@@ -498,9 +498,9 @@ def test_draft_simulator_evaluation(tmp_path: Path) -> None:
     bad_ev = evaluate_team_draft(
         db,
         [
-            DraftSlotInput(1, "Керри", 123456789, "Богдан", heroes[1]),
-            DraftSlotInput(2, "Мидер", 123456789, "Артём", heroes[145]),
-            DraftSlotInput(5, "Саппорт", 123456789, "Захар", ds),
+            DraftSlotInput(1, "Carry", 123456789, "Богдан", heroes[1]),
+            DraftSlotInput(2, "Mid", 123456789, "Артём", heroes[145]),
+            DraftSlotInput(5, "Hard Support", 123456789, "Захар", ds),
         ],
         game_mode="ALL_PICK_RANKED",
     )
@@ -508,8 +508,79 @@ def test_draft_simulator_evaluation(tmp_path: Path) -> None:
     assert bad_ev.pick_reports[1].personal_tier == "normal"  # 50 <= 80 < 150
     assert bad_ev.pick_reports[2].personal_tier == "bad"     # 12 < 50
     assert bad_ev.pick_reports[2].role_fit_status == "terrible"
-    assert bad_ev.pick_reports[2].main_role_name == "Оффлейн"
+    assert bad_ev.pick_reports[2].main_role_name == "Offlane"
     assert any("Dark Seer" in c and "Ужасный выбор на позицию" in c for c in bad_ev.cons)
+
+
+def test_generate_random_draft_strict_positions(tmp_path: Path) -> None:
+    import random
+    from src.models.domain import PlayerHeroStat, RoleMetaEntry
+    from src.services.draft_analyzer import generate_random_draft
+
+    db = DatabaseManager(tmp_path / "rand_draft.db")
+    hero_specs = [
+        (1, "Anti-Mage", "POSITION_1"),
+        (6, "Drow Ranger", "POSITION_1"),
+        (13, "Puck", "POSITION_2"),
+        (17, "Storm Spirit", "POSITION_2"),
+        (55, "Dark Seer", "POSITION_3"),
+        (129, "Mars", "POSITION_3"),
+        (7, "Earthshaker", "POSITION_4"),
+        (26, "Lion", "POSITION_4"),
+        (5, "Crystal Maiden", "POSITION_5"),
+        (50, "Dazzle", "POSITION_5"),
+    ]
+    db.upsert_heroes(
+        [
+            Hero(hid, f"npc_dota_hero_{hid}", name, name, "agi", 0, None)
+            for hid, name, _pos in hero_specs
+        ]
+    )
+    role_meta: dict[str, list[RoleMetaEntry]] = {f"POSITION_{i}": [] for i in range(1, 6)}
+    for hid, name, main_pos in hero_specs:
+        for i in range(1, 6):
+            pos = f"POSITION_{i}"
+            mc = 3000 if pos == main_pos else 15
+            wr = 53.0 if pos == main_pos else 44.0
+            tier = "S" if pos == main_pos else "D"
+            role_meta[pos].append(
+                RoleMetaEntry(hid, name, f"npc_dota_hero_{hid}", pos, mc, int(mc * wr / 100), wr, 85 if pos == main_pos else 20, tier)
+            )
+    db.replace_overview_role_meta("ALL_PICK_RANKED", role_meta)
+
+    # У игрока 1 (Carry) наигран Anti-Mage (200 игр) и непрофильный Dark Seer (300 игр — не должен попасть на Carry!)
+    db.add_or_update_team_member(101, "CarryPlayer", "Pos 1 · Carry", slot=1)
+    db.save_player_stats(
+        steam_account_id=101,
+        game_mode="ALL_PICK_RANKED",
+        persona_name="CarryPlayer",
+        season_rank=72,
+        match_count=500,
+        win_count=280,
+        hero_stats=[
+            PlayerHeroStat(101, "ALL_PICK_RANKED", 1, "Anti-Mage", 200, 120, 60.0, 5.0),
+            PlayerHeroStat(101, "ALL_PICK_RANKED", 55, "Dark Seer", 300, 200, 66.7, 9.0),
+        ],
+    )
+
+    slot_accounts = {1: 101, 2: 0, 3: 0, 4: 0, 5: 0}
+    expected_by_slot = {
+        1: {1, 6},
+        2: {13, 17},
+        3: {55, 129},
+        4: {7, 26},
+        5: {5, 50},
+    }
+    for mode in ("best_mixed", "our_best", "meta"):
+        picked = generate_random_draft(
+            db, slot_accounts, mode=mode, game_mode="ALL_PICK_RANKED", rng=random.Random(42)
+        )
+        assert len(picked) == 5
+        assert len(set(picked.values())) == 5  # все 5 уникальны
+        for slot, hid in picked.items():
+            assert hid in expected_by_slot[slot], f"mode={mode}, slot={slot} got off-role hero {hid}"
+        if mode == "our_best":
+            assert picked[1] == 1  # Anti-Mage (строго на Carry), а НЕ Dark Seer!
 
 
 def test_match_analyzer_v2_throw_and_comeback() -> None:
