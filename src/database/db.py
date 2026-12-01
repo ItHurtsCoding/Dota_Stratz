@@ -836,18 +836,24 @@ class DatabaseManager:
         custom_name: str,
         role_note: str = "",
         slot: int = 0,
+        allow_reserve: bool = False,
+        swap_if_occupied: bool = True,
     ) -> None:
         now = utc_now_iso()
+        sid = int(steam_account_id)
         with self.connect() as conn:
             existing = conn.execute(
                 "SELECT slot FROM team_members WHERE steam_account_id = ?",
-                (steam_account_id,),
+                (sid,),
             ).fetchone()
+            old_slot = int(existing["slot"]) if existing else 0
 
             target_slot = int(slot)
-            if target_slot < 1 or target_slot > 5:
-                if existing and 1 <= int(existing["slot"]) <= 5:
-                    target_slot = int(existing["slot"])
+            if target_slot == 0 and allow_reserve:
+                target_slot = 0
+            elif target_slot < 1 or target_slot > 5:
+                if existing and 1 <= old_slot <= 5:
+                    target_slot = old_slot
                 else:
                     used_slots = {
                         int(r["slot"])
@@ -856,11 +862,16 @@ class DatabaseManager:
                     target_slot = next((s for s in range(1, 6) if s not in used_slots), 0)
 
             if 1 <= target_slot <= 5:
-                # Освобождаем слот, если он был занят другим игроком
-                conn.execute(
-                    "UPDATE team_members SET slot = 0 WHERE slot = ? AND steam_account_id != ?",
-                    (target_slot, steam_account_id),
-                )
+                occupant = conn.execute(
+                    "SELECT steam_account_id FROM team_members WHERE slot = ? AND steam_account_id != ?",
+                    (target_slot, sid),
+                ).fetchone()
+                if occupant:
+                    displaced_slot = old_slot if (swap_if_occupied and 1 <= old_slot <= 5 and old_slot != target_slot) else 0
+                    conn.execute(
+                        "UPDATE team_members SET slot = ? WHERE steam_account_id = ?",
+                        (displaced_slot, int(occupant["steam_account_id"])),
+                    )
 
             conn.execute(
                 """
@@ -871,7 +882,7 @@ class DatabaseManager:
                     role_note = excluded.role_note,
                     slot = excluded.slot
                 """,
-                (steam_account_id, custom_name.strip(), role_note.strip(), now, target_slot),
+                (sid, custom_name.strip(), role_note.strip(), now, target_slot),
             )
 
     def set_team_member_hero(self, steam_account_id: int, hero_id: int) -> None:
@@ -881,17 +892,72 @@ class DatabaseManager:
                 (int(hero_id), int(steam_account_id)),
             )
 
-    def set_team_member_slot(self, steam_account_id: int, slot: int) -> None:
+    def set_team_member_slot(self, steam_account_id: int, slot: int, swap: bool = True) -> None:
+        """Назначает позицию (1..5 или 0=Запас); если новая позиция занята, меняет игроков местами."""
+        sid = int(steam_account_id)
+        target_slot = int(slot) if 1 <= int(slot) <= 5 else 0
+        slot_titles = {
+            1: "POS 1 · Carry",
+            2: "POS 2 · Mid",
+            3: "POS 3 · Offlane",
+            4: "POS 4 · Soft Support",
+            5: "POS 5 · Hard Support",
+        }
         with self.connect() as conn:
-            if 1 <= slot <= 5:
-                conn.execute(
-                    "UPDATE team_members SET slot = 0 WHERE slot = ? AND steam_account_id != ?",
-                    (int(slot), int(steam_account_id)),
-                )
+            cur = conn.execute(
+                "SELECT slot, role_note FROM team_members WHERE steam_account_id = ?",
+                (sid,),
+            ).fetchone()
+            if not cur:
+                return
+            old_slot = int(cur["slot"] or 0)
+            if old_slot == target_slot:
+                return
+
+            if 1 <= target_slot <= 5:
+                occ = conn.execute(
+                    "SELECT steam_account_id, role_note FROM team_members WHERE slot = ? AND steam_account_id != ?",
+                    (target_slot, sid),
+                ).fetchone()
+                if occ:
+                    displaced_slot = old_slot if (swap and 1 <= old_slot <= 5) else 0
+                    occ_note = str(occ["role_note"] or "")
+                    if occ_note in slot_titles.values() or occ_note.startswith("POS "):
+                        occ_note = slot_titles.get(displaced_slot, "Запас")
+                    conn.execute(
+                        "UPDATE team_members SET slot = ?, role_note = ? WHERE steam_account_id = ?",
+                        (displaced_slot, occ_note, int(occ["steam_account_id"])),
+                    )
+
+            my_note = str(cur["role_note"] or "")
+            if not my_note or my_note in slot_titles.values() or my_note.startswith("POS ") or my_note == "Запас":
+                my_note = slot_titles.get(target_slot, "Запас")
             conn.execute(
-                "UPDATE team_members SET slot = ? WHERE steam_account_id = ?",
-                (int(slot), int(steam_account_id)),
+                "UPDATE team_members SET slot = ?, role_note = ? WHERE steam_account_id = ?",
+                (target_slot, my_note, sid),
             )
+
+    def rename_team_member(
+        self,
+        steam_account_id: int,
+        custom_name: str,
+        role_note: str | None = None,
+    ) -> None:
+        """Переименовывает игрока команды (и опционально обновляет заметку) без сброса позиции и статистики."""
+        clean_name = custom_name.strip()
+        if not clean_name:
+            return
+        with self.connect() as conn:
+            if role_note is None:
+                conn.execute(
+                    "UPDATE team_members SET custom_name = ? WHERE steam_account_id = ?",
+                    (clean_name, int(steam_account_id)),
+                )
+            else:
+                conn.execute(
+                    "UPDATE team_members SET custom_name = ?, role_note = ? WHERE steam_account_id = ?",
+                    (clean_name, role_note.strip(), int(steam_account_id)),
+                )
 
     def remove_team_member(self, steam_account_id: int) -> None:
         with self.connect() as conn:

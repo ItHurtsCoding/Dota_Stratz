@@ -28,6 +28,7 @@ from src.services.draft_analyzer import (
 from src.services.draft_ml_model import DraftMLPrediction, predict_draft_win_probability
 from src.services.draft_recommender import DraftRecommendationReport, recommend_picks_for_slot
 from src.ui.icon_cache import HERO_ICON_SIZE, IconCache
+from src.ui.pages.team_page import TeamRosterDialog
 from src.ui.widgets import TopStartComboBox
 
 DRAFT_ROLE_NAMES: dict[int, tuple[str, str]] = {
@@ -100,6 +101,8 @@ class DraftSlotCard(QFrame):
 
     hero_changed = Signal()
     recommend_requested = Signal(int)  # slot (1..5)
+    player_assigned = Signal(int, int)  # slot (1..5), steam_account_id (0=clear, -1=open roster)
+    manage_roster_requested = Signal(int, int)  # slot (1..5), current_steam_id
 
     def __init__(self, slot: int, icons: IconCache) -> None:
         super().__init__()
@@ -118,7 +121,7 @@ class DraftSlotCard(QFrame):
         lay.setContentsMargins(10, 10, 10, 10)
         lay.setSpacing(7)
 
-        # Шапка: аватар + роль + имя игрока
+        # Шапка: аватар + роль + переключатель игрока на позиции
         top = QHBoxLayout()
         top.setSpacing(7)
 
@@ -127,15 +130,27 @@ class DraftSlotCard(QFrame):
         top.addWidget(self.avatar_lbl)
 
         nm_col = QVBoxLayout()
-        nm_col.setSpacing(0)
+        nm_col.setSpacing(1)
         self.role_lbl = QLabel(self.role_name)
         self.role_lbl.setStyleSheet(
             f"color: {self.accent}; font-size: 11px; font-weight: 800; letter-spacing: 0.4px;"
         )
-        self.player_lbl = QLabel(self.player_name)
-        self.player_lbl.setStyleSheet("color: #f0f4f8; font-size: 13px; font-weight: 700;")
+        self.player_combo = QComboBox()
+        self.player_combo.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.player_combo.setToolTip(
+            "Нажмите, чтобы переназначить игрока на эту позицию (с авто-обменом слотов) или изменить состав по SteamID64"
+        )
+        self.player_combo.setStyleSheet(
+            "QComboBox { background-color: transparent; color: #f0f4f8; font-size: 12.5px; font-weight: 700; "
+            "border: 1px solid transparent; border-radius: 4px; padding: 1px 4px 1px 2px; min-height: 20px; }"
+            "QComboBox:hover { background-color: #162131; border: 1px solid #2b3b50; }"
+            "QComboBox::drop-down { width: 14px; border: none; }"
+            "QComboBox QAbstractItemView { background-color: #131c27; color: #e6edf3; "
+            "border: 1px solid #2b3b50; selection-background-color: #243447; font-size: 12px; }"
+        )
+        self.player_combo.activated.connect(self._on_player_combo_activated)
         nm_col.addWidget(self.role_lbl)
-        nm_col.addWidget(self.player_lbl)
+        nm_col.addWidget(self.player_combo)
         top.addLayout(nm_col, 1)
 
         self.rec_slot_btn = QPushButton("Топ-5")
@@ -241,17 +256,53 @@ class DraftSlotCard(QFrame):
         self._update_portrait_only()
         self.hero_changed.emit()
 
-    def set_player_info(self, summary: PlayerModeSummary | None) -> None:
+    def _on_player_combo_activated(self, _index: int) -> None:
+        val = int(self.player_combo.currentData() or 0)
+        if val == -1:
+            # Возвращаем визуально текущего игрока и открываем окно состава
+            cur_idx = self.player_combo.findData(self.steam_account_id)
+            if cur_idx >= 0:
+                self.player_combo.blockSignals(True)
+                self.player_combo.setCurrentIndex(cur_idx)
+                self.player_combo.blockSignals(False)
+            self.manage_roster_requested.emit(self.slot, self.steam_account_id)
+            return
+        if val != self.steam_account_id:
+            self.player_assigned.emit(self.slot, val)
+
+    def set_player_info(
+        self,
+        summary: PlayerModeSummary | None,
+        all_members: list[PlayerModeSummary] | None = None,
+    ) -> None:
         if summary is None:
             self.steam_account_id = 0
             self.player_name = f"Игрок {self.slot}"
             self.avatar_lbl.setPixmap(self.icons.avatar_pixmap(0, 30, radius=6))
-            self.player_lbl.setText(self.player_name)
         else:
             self.steam_account_id = summary.steam_account_id
             self.player_name = summary.custom_name or summary.persona_name or f"Игрок {self.slot}"
             self.avatar_lbl.setPixmap(self.icons.avatar_pixmap(summary.steam_account_id, 30, radius=6))
-            self.player_lbl.setText(self.player_name)
+
+        self.player_combo.blockSignals(True)
+        self.player_combo.clear()
+        roster = all_members or ([summary] if summary is not None else [])
+        for m in roster:
+            nm = m.custom_name or m.persona_name or str(m.steam_account_id)
+            if m.slot == self.slot:
+                label = nm
+            elif 1 <= m.slot <= 5:
+                role_s = DRAFT_ROLE_NAMES.get(m.slot, (f"Pos {m.slot}", ""))[0]
+                label = f"{nm} ({role_s})"
+            else:
+                label = f"{nm} (Запас)"
+            self.player_combo.addItem(label, m.steam_account_id)
+        self.player_combo.addItem("— Свободный слот —", 0)
+        self.player_combo.addItem("+ Состав / SteamID64...", -1)
+        idx = self.player_combo.findData(self.steam_account_id)
+        if idx >= 0:
+            self.player_combo.setCurrentIndex(idx)
+        self.player_combo.blockSignals(False)
 
     def current_hero_id(self) -> int:
         return self._selected_hero_id
@@ -326,6 +377,7 @@ class DraftSimulatorPage(QWidget):
     """
 
     request_sync_draft_matchups = Signal(list)  # list[int] hero_ids
+    team_changed = Signal()
 
     def __init__(self, db: DatabaseManager, icons: IconCache) -> None:
         super().__init__()
@@ -427,6 +479,13 @@ class DraftSimulatorPage(QWidget):
         )
         self.recommend_btn.clicked.connect(self._recommend_auto_slot)
 
+        self.manage_roster_btn = QPushButton("Состав команды")
+        self.manage_roster_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.manage_roster_btn.setToolTip(
+            "Добавить игрока по SteamID64, переименовать или переназначить позиции (Pos 1–5 / Запас)"
+        )
+        self.manage_roster_btn.clicked.connect(lambda: self._open_roster_dialog(1, 0))
+
         self.import_team_btn = QPushButton("Взять из «Команды»")
         self.import_team_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.import_team_btn.clicked.connect(self._import_from_team_picks)
@@ -441,6 +500,7 @@ class DraftSimulatorPage(QWidget):
         toolbar_row.addWidget(self.random_btn)
         toolbar_row.addWidget(self.recommend_btn)
         toolbar_row.addStretch(1)
+        toolbar_row.addWidget(self.manage_roster_btn)
         toolbar_row.addWidget(self.import_team_btn)
         toolbar_row.addWidget(self.clear_btn)
         root.addLayout(toolbar_row)
@@ -454,6 +514,8 @@ class DraftSimulatorPage(QWidget):
             card = DraftSlotCard(slot, self.icons)
             card.hero_changed.connect(self._recompute_draft)
             card.recommend_requested.connect(self._show_recommendations_for_slot)
+            card.player_assigned.connect(self._on_slot_player_assigned)
+            card.manage_roster_requested.connect(self._open_roster_dialog)
             self._cards[slot] = card
             slots_row.addWidget(card, 1)
         root.addLayout(slots_row)
@@ -766,6 +828,23 @@ class DraftSimulatorPage(QWidget):
         self.rec_layout.addLayout(cards_row)
         self.rec_host.setVisible(True)
 
+    def _open_roster_dialog(self, slot: int = 1, steam_id: int = 0) -> None:
+        dlg = TeamRosterDialog(self.db, prefill_slot=slot, prefill_steam_id=steam_id, parent=self)
+        dlg.exec()
+        self.refresh_from_db(self._current_game_mode)
+        self.team_changed.emit()
+
+    def _on_slot_player_assigned(self, slot: int, steam_account_id: int) -> None:
+        if steam_account_id > 0:
+            self.db.set_team_member_slot(steam_account_id, slot, swap=True)
+        else:
+            # Снимаем текущего игрока с этого слота в «Запас»
+            cur_sid = self._cards[slot].steam_account_id if slot in self._cards else 0
+            if cur_sid > 0:
+                self.db.set_team_member_slot(cur_sid, 0, swap=False)
+        self.refresh_from_db(self._current_game_mode)
+        self.team_changed.emit()
+
     def _clear_draft(self) -> None:
         for card in self._cards.values():
             card.set_hero_id(0)
@@ -850,11 +929,11 @@ class DraftSimulatorPage(QWidget):
                 if s and s.selected_hero_id > 0:
                     self._cards[slot].set_hero_id(s.selected_hero_id)
 
-        # Обновляем имена и аватарки 5 игроков команды
+        # Обновляем имена, переключатели позиций и аватарки 5 игроков команды
         summaries = self.db.get_team_summaries(game_mode=game_mode)
         by_slot = {s.slot: s for s in summaries if 1 <= s.slot <= 5}
         for slot in range(1, 6):
-            self._cards[slot].set_player_info(by_slot.get(slot))
+            self._cards[slot].set_player_info(by_slot.get(slot), all_members=summaries)
 
         self._recompute_draft()
 

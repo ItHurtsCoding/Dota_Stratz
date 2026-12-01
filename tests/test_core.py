@@ -1107,3 +1107,44 @@ def test_paginated_team_only_match_import(tmp_path: Path) -> None:
     assert saved[0].start_timestamp >= saved[-1].start_timestamp
     # Фильтр 5-стак корректно возвращает 0 (т.к. в тестовой команде только 2 игрока)
     assert db.get_team_matches(limit=500, min_team_players=5) == []
+
+
+def test_roster_swap_rename_reserve_and_steam64(tmp_path: Path) -> None:
+    """Проверяет добавление по SteamID64, перестановку позиций (swap), переименование и Запас."""
+    from src.config import steam_id32_to_64
+
+    sid32 = 297735625
+    sid64 = steam_id32_to_64(sid32)
+    assert sid64 == 76561198258001353
+    assert normalize_steam_id32(str(sid64)) == sid32
+
+    db = DatabaseManager(tmp_path / "roster.db")
+    db.add_or_update_team_member(101, "Богдан", "POS 1 · Carry", slot=1)
+    db.add_or_update_team_member(102, "Артём", "POS 2 · Mid", slot=2)
+    db.add_or_update_team_member(103, "Сергей", "POS 3 · Offlane", slot=3)
+    db.add_or_update_team_member(106, "Стэндин", "Запас", slot=0, allow_reserve=True)
+    db.set_team_member_hero(101, 42)
+
+    members = {m.steam_account_id: m for m in db.get_team_members()}
+    assert members[106].slot == 0  # Остался в Запасе, не занял слот 4
+
+    # 1. Swap: Богдан (Pos 1) -> Pos 3 => Сергей автоматически переходит на Pos 1!
+    db.set_team_member_slot(101, 3, swap=True)
+    members = {m.steam_account_id: m for m in db.get_team_members()}
+    assert members[101].slot == 3
+    assert members[103].slot == 1
+    assert members[102].slot == 2
+
+    # 2. Переименование сохраняет позицию и выбранного героя
+    db.rename_team_member(101, "Богдан (Offlane)", "Капитан")
+    members = {m.steam_account_id: m for m in db.get_team_members()}
+    assert members[101].custom_name == "Богдан (Offlane)"
+    assert members[101].role_note == "Капитан"
+    assert members[101].slot == 3
+    assert members[101].selected_hero_id == 42
+
+    # 3. Игрок из Запаса (106) встаёт на Pos 2 => Артём (102) уходит в Запас (0)
+    db.set_team_member_slot(106, 2, swap=True)
+    members = {m.steam_account_id: m for m in db.get_team_members()}
+    assert members[106].slot == 2
+    assert members[102].slot == 0

@@ -8,7 +8,7 @@ from pathlib import Path
 from dotenv import load_dotenv, set_key
 
 # Версия приложения (с каждым новым изменением +0.0.1; после 1.0.10 -> 1.1.0)
-APP_VERSION = "1.4.1"
+APP_VERSION = "1.4.2"
 
 # Корневая директория проекта (E:\stratz)
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -303,6 +303,17 @@ def compute_position_meta_tier(
 
     sort_score = META_TIER_ORDER[tier] * 1000.0 + score
     return tier, sort_score, False
+
+
+STEAM_ID64_BASE = 76561197960265728
+
+
+def steam_id32_to_64(steam_account_id: int) -> int:
+    """Конвертирует 32-битный Steam Account ID (Friend ID) в 64-битный SteamID64."""
+    sid = int(steam_account_id)
+    if sid <= 0:
+        return 0
+    return sid if sid >= STEAM_ID64_BASE else (sid + STEAM_ID64_BASE)
 
 
 def normalize_steam_id32(raw_value: str | int) -> int:

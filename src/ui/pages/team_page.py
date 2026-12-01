@@ -3,6 +3,8 @@ from __future__ import annotations
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QColor, QMouseEvent, QPixmap
 from PySide6.QtWidgets import (
+    QAbstractItemView,
+    QApplication,
     QComboBox,
     QDialog,
     QFrame,
@@ -18,7 +20,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from src.config import GAME_MODES_BY_CODE, format_season_rank, normalize_steam_id32
+from src.config import GAME_MODES_BY_CODE, format_season_rank, normalize_steam_id32, steam_id32_to_64
 from src.database.db import DatabaseManager
 from src.models.domain import PlayerModeSummary
 from src.ui.icon_cache import HERO_ICON_SIZE, IconCache
@@ -45,6 +47,7 @@ class PlayerProfileCard(QFrame):
     """Интерактивная карточка одного из 5 слотов команды (Pos 1–5) с аватаркой, Алиасом и Ником."""
 
     clicked = Signal(int, int)  # slot (1..5), steam_account_id (0 if empty)
+    double_clicked = Signal(int, int)  # slot (1..5), steam_account_id (0 if empty)
 
     def __init__(self, slot: int, icons: IconCache) -> None:
         super().__init__()
@@ -197,93 +200,286 @@ class PlayerProfileCard(QFrame):
             return
         super().mousePressEvent(event)
 
+    def mouseDoubleClickEvent(self, event: QMouseEvent) -> None:
+        if event.button() == Qt.MouseButton.LeftButton:
+            event.accept()
+            self.double_clicked.emit(self.slot, self.steam_account_id)
+            return
+        super().mouseDoubleClickEvent(event)
+
 
 class TeamRosterDialog(QDialog):
-    """Модальное окно управления составом команды (5 слотов Pos 1–5)."""
+    """Модальное окно управления составом команды: добавление по SteamID64, смена позиций (swap), переименование и Запас."""
 
-    def __init__(self, db: DatabaseManager, prefill_slot: int = 1, parent: QWidget | None = None) -> None:
+    def __init__(
+        self,
+        db: DatabaseManager,
+        prefill_slot: int = 1,
+        prefill_steam_id: int = 0,
+        parent: QWidget | None = None,
+    ) -> None:
         super().__init__(parent)
         self.db = db
-        self.setWindowTitle("Управление составом команды (5 слотов)")
-        self.resize(680, 420)
+        self._loading_table = False
+        self._editing_sid32: int | None = None
+        self.setWindowTitle("Управление составом команды (SteamID64 / Позиции / Имена)")
+        self.resize(880, 520)
         self._build_ui(prefill_slot)
         self._reload_table()
+        if prefill_steam_id > 0:
+            self._load_member_into_form(prefill_steam_id)
 
     def _build_ui(self, prefill_slot: int) -> None:
         root = QVBoxLayout(self)
         root.setContentsMargins(16, 14, 16, 14)
-        root.setSpacing(12)
+        root.setSpacing(10)
 
         hint = QLabel(
-            "Вставьте Friend ID (32-bit), SteamID64 или ссылку на профиль STRATZ / Dotabuff "
-            "и назначьте позицию (Pos 1–5)."
+            "Добавляйте игроков по SteamID64 (7656119...), Friend ID (32-bit) или ссылке STRATZ/Dotabuff. "
+            "Меняйте позиции прямо в таблице (занятые слоты автоматически меняются местами), "
+            "а имя или заметку — двойным кликом по ячейке или через форму сверху."
         )
         hint.setObjectName("MutedLabel")
         hint.setWordWrap(True)
         root.addWidget(hint)
 
-        form = QHBoxLayout()
-        form.setSpacing(8)
+        # Карточка формы добавления / редактирования
+        form_card = QFrame()
+        form_card.setObjectName("Card")
+        fc_lay = QVBoxLayout(form_card)
+        fc_lay.setContentsMargins(12, 10, 12, 10)
+        fc_lay.setSpacing(8)
+
+        row1 = QHBoxLayout()
+        row1.setSpacing(8)
         self.slot_combo = QComboBox()
+        self.slot_combo.setMinimumWidth(205)
         for s in range(1, 6):
             self.slot_combo.addItem(SLOT_TITLES[s], s)
+        self.slot_combo.addItem("Запас (без слота)", 0)
         idx = self.slot_combo.findData(prefill_slot)
         if idx >= 0:
             self.slot_combo.setCurrentIndex(idx)
 
         self.steam_input = QLineEdit()
-        self.steam_input.setPlaceholderText("SteamID или ссылка STRATZ/Dotabuff...")
+        self.steam_input.setPlaceholderText("SteamID64 (7656119...), Friend ID или ссылка STRATZ / Dotabuff...")
+        self.steam_input.textChanged.connect(self._update_steam_preview)
+        self.steam_input.returnPressed.connect(self._save_member)
 
         self.name_input = QLineEdit()
-        self.name_input.setPlaceholderText("Имя / Ник...")
+        self.name_input.setPlaceholderText("Имя / псевдоним (напр. Богдан)...")
+        self.name_input.returnPressed.connect(self._save_member)
 
-        self.add_btn = QPushButton("Сохранить")
+        row1.addWidget(self.slot_combo)
+        row1.addWidget(self.steam_input, 2)
+        row1.addWidget(self.name_input, 1)
+        fc_lay.addLayout(row1)
+
+        row2 = QHBoxLayout()
+        row2.setSpacing(8)
+        self.note_input = QLineEdit()
+        self.note_input.setPlaceholderText("Заметка (необязательно, напр. Капитан / Стэндин)...")
+        self.note_input.returnPressed.connect(self._save_member)
+
+        self.steam_preview_lbl = QLabel("")
+        self.steam_preview_lbl.setObjectName("MutedLabel")
+
+        self.reset_form_btn = QPushButton("Сброс")
+        self.reset_form_btn.setObjectName("GhostButton")
+        self.reset_form_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.reset_form_btn.setToolTip("Очистить форму для добавления нового игрока")
+        self.reset_form_btn.clicked.connect(self._reset_form)
+
+        self.add_btn = QPushButton("Добавить / Сохранить")
         self.add_btn.setObjectName("PrimaryButton")
+        self.add_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.add_btn.clicked.connect(self._save_member)
 
-        form.addWidget(self.slot_combo)
-        form.addWidget(self.steam_input, 2)
-        form.addWidget(self.name_input, 1)
-        form.addWidget(self.add_btn)
-        root.addLayout(form)
+        row2.addWidget(self.note_input, 2)
+        row2.addWidget(self.steam_preview_lbl, 2)
+        row2.addWidget(self.reset_form_btn)
+        row2.addWidget(self.add_btn)
+        fc_lay.addLayout(row2)
+        root.addWidget(form_card)
 
-        self.table = QTableWidget(0, 4)
-        self.table.setHorizontalHeaderLabels(["Слот", "Имя", "Steam ID", "Заметка"])
-        self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        # Интерактивная таблица ростера
+        self.table = QTableWidget(0, 5)
+        self.table.setHorizontalHeaderLabels(
+            ["Позиция (смена / swap)", "Имя игрока (2× клик)", "SteamID64", "Friend ID", "Заметка (2× клик)"]
+        )
+        self.table.setEditTriggers(
+            QAbstractItemView.EditTrigger.DoubleClicked | QAbstractItemView.EditTrigger.EditKeyPressed
+        )
         self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self.table.setSelectionMode(QTableWidget.SelectionMode.SingleSelection)
         self.table.setAlternatingRowColors(True)
         self.table.verticalHeader().setVisible(False)
+        self.table.verticalHeader().setDefaultSectionSize(36)
         hdr = self.table.horizontalHeader()
-        hdr.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        hdr.setSectionResizeMode(0, QHeaderView.ResizeMode.Fixed)
+        self.table.setColumnWidth(0, 212)
         hdr.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
         hdr.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
-        hdr.setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
+        hdr.setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
+        hdr.setSectionResizeMode(4, QHeaderView.ResizeMode.Stretch)
+        self.table.itemChanged.connect(self._on_table_item_changed)
+        self.table.itemSelectionChanged.connect(self._on_row_selected)
         root.addWidget(self.table, 1)
 
         footer = QHBoxLayout()
+        footer.setSpacing(8)
+        self.copy_sid_btn = QPushButton("Копировать SteamID64")
+        self.copy_sid_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.copy_sid_btn.clicked.connect(self._copy_selected_steam64)
+
         self.remove_btn = QPushButton("Удалить выбранного")
+        self.remove_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.remove_btn.clicked.connect(self._remove_selected)
+
         close_btn = QPushButton("Готово")
+        close_btn.setObjectName("PrimaryButton")
+        close_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         close_btn.clicked.connect(self.accept)
+
         footer.addWidget(self.remove_btn)
+        footer.addWidget(self.copy_sid_btn)
         footer.addStretch(1)
         footer.addWidget(close_btn)
         root.addLayout(footer)
 
-    def _reload_table(self) -> None:
+    def _update_steam_preview(self, text: str) -> None:
+        raw = text.strip()
+        if not raw:
+            self.steam_preview_lbl.setText("")
+            return
+        try:
+            sid32 = normalize_steam_id32(raw)
+            sid64 = steam_id32_to_64(sid32)
+            self.steam_preview_lbl.setStyleSheet("color: #56e37a; font-size: 11px; font-weight: 600;")
+            self.steam_preview_lbl.setText(f"OK · ID32: {sid32} · ID64: {sid64}")
+        except ValueError:
+            self.steam_preview_lbl.setStyleSheet("color: #ff7b7b; font-size: 11px;")
+            self.steam_preview_lbl.setText("Ожидается SteamID64, Friend ID или ссылка")
+
+    def _reset_form(self) -> None:
+        self._editing_sid32 = None
+        self.steam_input.clear()
+        self.name_input.clear()
+        self.note_input.clear()
+        self.steam_preview_lbl.setText("")
+        self.add_btn.setText("Добавить / Сохранить")
+        self.table.clearSelection()
+
+    def _load_member_into_form(self, sid32: int) -> None:
         members = self.db.get_team_members()
-        self.table.setRowCount(len(members))
-        for i, m in enumerate(members):
-            slot_txt = f"POS {m.slot}" if 1 <= m.slot <= 5 else "Запас"
-            self.table.setItem(i, 0, QTableWidgetItem(slot_txt))
-            self.table.setItem(i, 1, QTableWidgetItem(m.custom_name))
-            self.table.setItem(i, 2, QTableWidgetItem(str(m.steam_account_id)))
-            self.table.setItem(i, 3, QTableWidgetItem(m.role_note or "—"))
+        target = next((m for m in members if m.steam_account_id == sid32), None)
+        if not target:
+            return
+        self._editing_sid32 = target.steam_account_id
+        idx = self.slot_combo.findData(target.slot if 1 <= target.slot <= 5 else 0)
+        if idx >= 0:
+            self.slot_combo.setCurrentIndex(idx)
+        self.steam_input.setText(str(steam_id32_to_64(target.steam_account_id)))
+        self.name_input.setText(target.custom_name)
+        self.note_input.setText(target.role_note or "")
+        self.add_btn.setText("Обновить игрока")
+
+    def _on_row_selected(self) -> None:
+        if self._loading_table:
+            return
+        row = self.table.currentRow()
+        if row < 0:
+            return
+        sid_item = self.table.item(row, 3)
+        if sid_item is None:
+            return
+        try:
+            self._load_member_into_form(int(sid_item.text()))
+        except ValueError:
+            pass
+
+    def _reload_table(self) -> None:
+        self._loading_table = True
+        self.table.blockSignals(True)
+        try:
+            members = self.db.get_team_members()
+            self.table.setRowCount(len(members))
+            for i, m in enumerate(members):
+                # Колонка 0: Инлайн-выбор позиции (Pos 1–5 или Запас) с авто-swap
+                pos_cb = QComboBox()
+                for s in range(1, 6):
+                    pos_cb.addItem(SLOT_TITLES[s], s)
+                pos_cb.addItem("Запас", 0)
+                cur_slot = m.slot if 1 <= m.slot <= 5 else 0
+                cidx = pos_cb.findData(cur_slot)
+                if cidx >= 0:
+                    pos_cb.setCurrentIndex(cidx)
+                pos_cb.currentIndexChanged.connect(
+                    lambda _idx, sid=m.steam_account_id, combo=pos_cb: self._on_inline_slot_changed(sid, combo)
+                )
+                self.table.setCellWidget(i, 0, pos_cb)
+
+                # Колонка 1: Имя (редактируемое двойным кликом)
+                name_it = QTableWidgetItem(m.custom_name)
+                name_it.setData(Qt.ItemDataRole.UserRole, m.steam_account_id)
+                self.table.setItem(i, 1, name_it)
+
+                # Колонка 2: SteamID64 (read-only)
+                s64_it = QTableWidgetItem(str(steam_id32_to_64(m.steam_account_id)))
+                s64_it.setFlags(s64_it.flags() & ~Qt.ItemFlag.ItemIsEditable)
+                s64_it.setForeground(QColor("#9fb0c7"))
+                self.table.setItem(i, 2, s64_it)
+
+                # Колонка 3: Friend ID 32-bit (read-only)
+                s32_it = QTableWidgetItem(str(m.steam_account_id))
+                s32_it.setFlags(s32_it.flags() & ~Qt.ItemFlag.ItemIsEditable)
+                s32_it.setForeground(QColor("#7d8ea6"))
+                self.table.setItem(i, 3, s32_it)
+
+                # Колонка 4: Заметка (редактируемая двойным кликом)
+                note_it = QTableWidgetItem(m.role_note or "")
+                note_it.setData(Qt.ItemDataRole.UserRole, m.steam_account_id)
+                self.table.setItem(i, 4, note_it)
+        finally:
+            self.table.blockSignals(False)
+            self._loading_table = False
+
+    def _on_inline_slot_changed(self, sid32: int, combo: QComboBox) -> None:
+        if self._loading_table:
+            return
+        new_slot = int(combo.currentData() or 0)
+        self.db.set_team_member_slot(sid32, new_slot, swap=True)
+        self._reload_table()
+        if self._editing_sid32 == sid32:
+            self._load_member_into_form(sid32)
+
+    def _on_table_item_changed(self, item: QTableWidgetItem) -> None:
+        if self._loading_table or item is None:
+            return
+        col = item.column()
+        if col not in (1, 4):
+            return
+        sid = item.data(Qt.ItemDataRole.UserRole)
+        if not sid:
+            return
+        sid32 = int(sid)
+        row = item.row()
+        name_it = self.table.item(row, 1)
+        note_it = self.table.item(row, 4)
+        new_name = (name_it.text() if name_it else "").strip()
+        new_note = (note_it.text() if note_it else "").strip()
+        if not new_name:
+            self._reload_table()
+            return
+        self.db.rename_team_member(sid32, new_name, new_note)
+        if self._editing_sid32 == sid32:
+            self.name_input.setText(new_name)
+            self.note_input.setText(new_note)
 
     def _save_member(self) -> None:
         raw = self.steam_input.text().strip()
         if not raw:
-            QMessageBox.warning(self, "Проверка", "Введите SteamID или ссылку на профиль.")
+            QMessageBox.warning(self, "Проверка", "Введите SteamID64, Friend ID или ссылку на профиль.")
             return
         try:
             sid32 = normalize_steam_id32(raw)
@@ -291,22 +487,48 @@ class TeamRosterDialog(QDialog):
             QMessageBox.warning(self, "Неверный SteamID", str(exc))
             return
 
-        slot = int(self.slot_combo.currentData() or 1)
+        slot = int(self.slot_combo.currentData() or 0)
         name = self.name_input.text().strip() or f"Игрок {sid32}"
-        role_note = SLOT_TITLES.get(slot, "")
-        self.db.add_or_update_team_member(sid32, name, role_note, slot=slot)
-        self.steam_input.clear()
-        self.name_input.clear()
+        role_note = self.note_input.text().strip() or SLOT_TITLES.get(slot, "Запас")
+        self.db.add_or_update_team_member(
+            sid32,
+            name,
+            role_note,
+            slot=slot,
+            allow_reserve=(slot == 0),
+            swap_if_occupied=True,
+        )
+        self._reset_form()
         self._reload_table()
+
+    def _copy_selected_steam64(self) -> None:
+        row = self.table.currentRow()
+        if row < 0:
+            return
+        s64_it = self.table.item(row, 2)
+        if s64_it and QApplication.clipboard():
+            QApplication.clipboard().setText(s64_it.text())
 
     def _remove_selected(self) -> None:
         row = self.table.currentRow()
         if row < 0:
             return
-        sid_item = self.table.item(row, 2)
+        sid_item = self.table.item(row, 3)
+        name_item = self.table.item(row, 1)
         if not sid_item:
             return
+        player_name = name_item.text() if name_item else sid_item.text()
+        ans = QMessageBox.question(
+            self,
+            "Удалить игрока",
+            f"Удалить игрока «{player_name}» из состава команды?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if ans != QMessageBox.StandardButton.Yes:
+            return
         self.db.remove_team_member(int(sid_item.text()))
+        self._reset_form()
         self._reload_table()
 
 
@@ -364,6 +586,8 @@ class TeamPage(QWidget):
         for slot in range(1, 6):
             card = PlayerProfileCard(slot, self.icons)
             card.clicked.connect(self._on_card_clicked)
+            card.double_clicked.connect(self._open_roster_dialog)
+            card.setToolTip("Клик — выбрать игрока · Двойной клик — изменить имя, позицию или SteamID64")
             self._cards[slot] = card
             cards_row.addWidget(card, 1)
         root.addLayout(cards_row)
@@ -484,8 +708,8 @@ class TeamPage(QWidget):
             self.refresh_from_db(self._current_game_mode)
             self.team_changed.emit()
 
-    def _open_roster_dialog(self, slot: int = 1) -> None:
-        dlg = TeamRosterDialog(self.db, prefill_slot=slot, parent=self)
+    def _open_roster_dialog(self, slot: int = 1, steam_id: int = 0) -> None:
+        dlg = TeamRosterDialog(self.db, prefill_slot=slot, prefill_steam_id=steam_id, parent=self)
         dlg.exec()
         self.refresh_from_db(self._current_game_mode)
         self.team_changed.emit()

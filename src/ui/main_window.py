@@ -372,6 +372,7 @@ class MainWindow(QMainWindow):
         self.matches_page.team_changed.connect(self._refresh_all_views)
         self.builds_page.request_sync_pro_build.connect(self.trigger_pro_build_sync)
         self.draft_page.request_sync_draft_matchups.connect(self.trigger_draft_matchups_sync)
+        self.draft_page.team_changed.connect(self._refresh_all_views)
         self.settings_page.token_saved.connect(self._refresh_all_views)
         self.settings_page.appearance_changed.connect(self._apply_appearance)
         self.settings_page.data_changed.connect(self._refresh_all_views)
