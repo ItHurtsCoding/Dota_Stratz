@@ -9,6 +9,7 @@ from src.api.valve_client import ValveDatafeedClient
 from src.config import get_cache_ttl_minutes, get_stratz_token
 from src.database.db import DatabaseManager, utc_now_iso
 from src.services.asset_manager import AssetManager
+from src.services.match_analyzer import KEY_TIMING_ITEMS, analyze_match_detailed
 from src.models.domain import (
     BuildItemStep,
     BuildSkillStep,
@@ -1362,36 +1363,39 @@ class SyncService:
                 avg_imp=avg_imp,
             )
 
-            parsed_matches.append(
-                TeamMatch(
-                    match_id=mid,
-                    start_timestamp=int(m.get("startDateTime") or 0),
-                    duration_seconds=int(m.get("durationSeconds") or 0),
-                    game_mode=str(m.get("gameMode") or ""),
-                    actual_rank=int(m["actualRank"]) if m.get("actualRank") is not None else None,
-                    team_is_radiant=team_is_radiant,
-                    is_victory=is_victory,
-                    is_parsed=bool(m.get("parsedDateTime")),
-                    draft_wr_pct=draft_wr_pct,
-                    nw_lead_10m=nw_lead_10m,
-                    nw_lead_end=nw_lead_end,
-                    xp_lead_end=xp_lead_end,
-                    nw_leads=nw_leads,
-                    xp_leads=xp_leads,
-                    win_rates=win_rates_our,
-                    our_kills_by_min=our_kills,
-                    enemy_kills_by_min=enemy_kills,
-                    events=match_events,
-                    top_lane=top_lane,
-                    mid_lane=mid_lane,
-                    bot_lane=bot_lane,
-                    verdict_tag=verdict_tag,
-                    verdict_reason=verdict_reason,
-                    avg_imp=avg_imp,
-                    players=our_player_objs,
-                    all_players=all_player_objs,
-                )
+            tm_obj = TeamMatch(
+                match_id=mid,
+                start_timestamp=int(m.get("startDateTime") or 0),
+                duration_seconds=int(m.get("durationSeconds") or 0),
+                game_mode=str(m.get("gameMode") or ""),
+                actual_rank=int(m["actualRank"]) if m.get("actualRank") is not None else None,
+                team_is_radiant=team_is_radiant,
+                is_victory=is_victory,
+                is_parsed=bool(m.get("parsedDateTime")),
+                draft_wr_pct=draft_wr_pct,
+                nw_lead_10m=nw_lead_10m,
+                nw_lead_end=nw_lead_end,
+                xp_lead_end=xp_lead_end,
+                nw_leads=nw_leads,
+                xp_leads=xp_leads,
+                win_rates=win_rates_our,
+                our_kills_by_min=our_kills,
+                enemy_kills_by_min=enemy_kills,
+                events=match_events,
+                top_lane=top_lane,
+                mid_lane=mid_lane,
+                bot_lane=bot_lane,
+                verdict_tag=verdict_tag,
+                verdict_reason=verdict_reason,
+                avg_imp=avg_imp,
+                players=our_player_objs,
+                all_players=all_player_objs,
             )
+            # Алгоритм v2: уточняем вердикт с учетом Throw, мидгейм-камбэков, пуша и провалов коров
+            v2_rep = analyze_match_detailed(tm_obj)
+            tm_obj.verdict_tag = v2_rep.verdict_tag
+            tm_obj.verdict_reason = v2_rep.verdict_reason
+            parsed_matches.append(tm_obj)
 
         saved = self.db.upsert_team_matches(parsed_matches)
         self.db.set_meta("last_sync_matches", utc_now_iso())
@@ -1544,6 +1548,85 @@ class SyncService:
             message=f"Загружены синергии и контрпики для {saved} героев (потрачен 1 запрос STRATZ).",
             api_calls_made=1,
             meta_rows_updated=saved,
+        )
+
+    def reanalyze_cached_matches(self) -> int:
+        """Пересчитывает вердикты всех уже кэшированных матчей алгоритмом v2 (0 запросов STRATZ)."""
+        matches = self.db.get_team_matches(limit=200)
+        updates: list[tuple[int, str, str]] = []
+        for m in matches:
+            deep = self.db.get_match_deep_stats(m.match_id)
+            rep = analyze_match_detailed(m, deep_stats=deep)
+            if rep.verdict_tag != m.verdict_tag or rep.verdict_reason != m.verdict_reason:
+                updates.append((m.match_id, rep.verdict_tag, rep.verdict_reason))
+        return self.db.update_match_verdicts(updates)
+
+    def sync_match_deep_stats(self, match_id: int) -> SyncReport:
+        """
+        Глубокий разбор 1 выбранного матча за 1 запрос STRATZ:
+        CS@10м, CS@20м, варды/деварды, стаки, тайминги ключевых предметов и хил.
+        """
+        mid = int(match_id)
+        if mid <= 0:
+            return SyncReport(ok=False, message="Не выбран матч для глубокого разбора.", api_calls_made=0)
+
+        client = self._get_stratz_client()
+        op_name = f"match.deep({mid})"
+        try:
+            res = client.fetch_match_deep_stats(mid)
+            self.db.log_api_call("STRATZ", op_name, res.status_code, res.duration_ms, cost_units=1)
+            self._save_rate_limit_headers(res.rate_limit_headers)
+        except StratzAuthError as exc:
+            self.db.log_api_call("STRATZ", op_name, 401, 0, cost_units=0, error_message=str(exc))
+            return SyncReport(ok=False, message=str(exc))
+        except (StratzError, Exception) as exc:
+            self.db.log_api_call("STRATZ", op_name, 500, 0, cost_units=0, error_message=str(exc))
+            return SyncReport(ok=False, message=f"Ошибка глубокого разбора матча: {exc}")
+
+        match_data = res.data.get("match") or {}
+        raw_players = match_data.get("players") or []
+        parsed_map: dict[int, dict] = {}
+        for p in raw_players:
+            sid = int(p.get("steamAccountId") or 0)
+            if sid <= 0:
+                continue
+            st = p.get("stats") or {}
+            lh = [int(x) for x in (st.get("lastHitsPerMinute") or [])]
+            cs_stack = [int(x) for x in (st.get("campStack") or [])]
+            wards = st.get("wards") or []
+            dewards = st.get("wardDestruction") or []
+            purchases = st.get("itemPurchases") or []
+
+            obs_cnt = sum(1 for w in wards if int(w.get("type") or 0) == 0)
+            sen_cnt = sum(1 for w in wards if int(w.get("type") or 0) == 1)
+
+            timings: list[dict] = []
+            seen_iids: set[int] = set()
+            for pur in purchases:
+                iid = int(pur.get("itemId") or 0)
+                t_sec = int(pur.get("time") or 0)
+                if iid in KEY_TIMING_ITEMS and iid not in seen_iids and t_sec >= 0:
+                    seen_iids.add(iid)
+                    timings.append({"item_id": iid, "name": KEY_TIMING_ITEMS[iid], "minute": t_sec // 60})
+            timings.sort(key=lambda x: x["minute"])
+
+            parsed_map[sid] = {
+                "cs10": sum(lh[:11]) if lh else 0,
+                "cs20": sum(lh[:21]) if lh else 0,
+                "stacks": max(cs_stack) if cs_stack else 0,
+                "obs_wards": obs_cnt,
+                "sen_wards": sen_cnt,
+                "dewards": len(dewards),
+                "healing": int(p.get("heroHealing") or 0),
+                "timings": timings[:6],
+            }
+
+        self.db.save_match_deep_stats(mid, parsed_map)
+        return SyncReport(
+            ok=True,
+            message=f"Глубокий разбор матча #{mid} загружен (CS@10м, тайминги, варды, стаки — 1 запрос STRATZ).",
+            api_calls_made=1,
+            meta_rows_updated=len(parsed_map),
         )
 
     def sync_all(

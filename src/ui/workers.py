@@ -22,6 +22,7 @@ class SyncWorker(QThread):
         include_constants: bool = True,
         hero_id: int = 0,
         hero_ids: list[int] | None = None,
+        match_id: int = 0,
         asset_manager: AssetManager | None = None,
     ) -> None:
         super().__init__()
@@ -33,6 +34,7 @@ class SyncWorker(QThread):
         self.include_constants = include_constants
         self.hero_id = hero_id
         self.hero_ids = hero_ids or []
+        self.match_id = match_id
         self.asset_manager = asset_manager
 
     def run(self) -> None:
@@ -72,6 +74,8 @@ class SyncWorker(QThread):
                     hero_ids=self.hero_ids,
                     bracket_basic=self.bracket_id or "DIVINE_IMMORTAL",
                 )
+            elif self.mode == "match_deep":
+                report = self.sync_service.sync_match_deep_stats(match_id=self.match_id)
             elif self.mode == "assets":
                 assets = self.asset_manager or AssetManager()
                 heroes = self.sync_service.db.get_heroes()

@@ -36,7 +36,7 @@ from src.ui.pages.meta_page import MetaPage
 from src.ui.pages.overview_page import OverviewPage
 from src.ui.pages.settings_page import SettingsPage
 from src.ui.pages.team_page import TeamPage
-from src.ui.styles import DARK_STYLESHEET
+from src.ui.styles import DARK_STYLESHEET, build_stylesheet
 from src.ui.workers import SyncWorker
 
 
@@ -59,7 +59,12 @@ class MainWindow(QMainWindow):
         self.setWindowTitle(f"Dota 2 Meta & Team Tracker v{APP_VERSION}")
         self.resize(1420, 860)
         load_app_fonts()
-        self.setStyleSheet(DARK_STYLESHEET)
+        saved_theme = self.db.get_meta("ui_theme", "dark")
+        try:
+            saved_scale = float(self.db.get_meta("ui_font_scale", "1.0"))
+        except ValueError:
+            saved_scale = 1.0
+        self.setStyleSheet(build_stylesheet(saved_theme, saved_scale))
         for icon_path in (APP_ICON_ICO, APP_ICON_PNG):
             if icon_path.exists():
                 self.setWindowIcon(QIcon(str(icon_path)))
@@ -215,10 +220,13 @@ class MainWindow(QMainWindow):
         self.team_page.request_sync_team.connect(self.trigger_team_sync)
         self.team_page.team_changed.connect(self._refresh_all_views)
         self.matches_page.request_sync_matches.connect(self.trigger_team_matches_sync)
+        self.matches_page.request_sync_match_deep.connect(self.trigger_match_deep_sync)
         self.matches_page.team_changed.connect(self._refresh_all_views)
         self.builds_page.request_sync_pro_build.connect(self.trigger_pro_build_sync)
         self.draft_page.request_sync_draft_matchups.connect(self.trigger_draft_matchups_sync)
         self.settings_page.token_saved.connect(self._refresh_all_views)
+        self.settings_page.appearance_changed.connect(self._apply_appearance)
+        self.settings_page.data_changed.connect(self._refresh_all_views)
         self.settings_page.request_download_assets.connect(self.trigger_assets_download)
 
         self.stack.addWidget(self.overview_page)
@@ -236,8 +244,18 @@ class MainWindow(QMainWindow):
         self.setStatusBar(self.status_bar)
         self.status_bar.showMessage("Готово. Данные загружены из локальной БД.")
 
-        self._switch_page(0)
+        try:
+            start_tab = int(self.db.get_meta("startup_tab_index", "0"))
+        except ValueError:
+            start_tab = 0
+        if not (0 <= start_tab < self.stack.count()):
+            start_tab = 0
+        self._switch_page(start_tab)
         central.setFocus()
+
+    def _apply_appearance(self, theme: str, font_scale: float) -> None:
+        self.setStyleSheet(build_stylesheet(theme, font_scale))
+        self.status_bar.showMessage(f"Оформление обновлено (тема: {theme}, масштаб: {int(font_scale * 100)}%).")
 
     def _restore_saved_mode(self) -> None:
         saved = self.db.get_meta("selected_game_mode", "ALL_PICK_RANKED")
@@ -404,6 +422,15 @@ class MainWindow(QMainWindow):
             include_constants=False,
         )
         self._start_worker(worker, "Загрузка синергий и контрпиков для Draft Simulator 9000 (до 1 запроса STRATZ)...")
+
+    def trigger_match_deep_sync(self, match_id: int) -> None:
+        worker = SyncWorker(
+            sync_service=self.sync_service,
+            mode="match_deep",
+            match_id=match_id,
+            include_constants=False,
+        )
+        self._start_worker(worker, f"Глубокий разбор матча #{match_id} (CS@10м, тайминги, варды, стаки — 1 запрос)...")
 
     def trigger_assets_download(self) -> None:
         worker = SyncWorker(

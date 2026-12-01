@@ -7,13 +7,16 @@ from PySide6.QtGui import QColor, QPixmap
 from PySide6.QtWidgets import (
     QComboBox,
     QFrame,
+    QGridLayout,
     QHBoxLayout,
     QHeaderView,
     QLabel,
+    QProgressBar,
     QPushButton,
     QScrollArea,
     QSizePolicy,
     QSplitter,
+    QStackedWidget,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
@@ -23,6 +26,7 @@ from PySide6.QtWidgets import (
 from src.config import GAME_MODES, GAME_MODES_BY_CODE, format_relative_time, format_season_rank
 from src.database.db import DatabaseManager
 from src.models.domain import TeamMatch, TeamMatchPlayer
+from src.services.match_analyzer import analyze_match_detailed, compute_team_error_analytics
 from src.ui.icon_cache import IconCache
 from src.ui.match_widgets import (
     LANE_BADGE_SPEC,
@@ -32,13 +36,19 @@ from src.ui.match_widgets import (
     draw_award_badge_pixmap,
 )
 from src.ui.pages.team_page import TeamRosterDialog
+from src.ui.widgets import StatCard
 
 VERDICT_COLORS: dict[str, str] = {
+    "Слили преимущество (Throw)": "#ff5252",
+    "Не дожали / провал на HG": "#ff6b6b",
+    "Рассыпались в мидгейме": "#ff8b5c",
+    "Провал кора / фид": "#ff7b7b",
     "Проиграли из-за пика": "#d299ff",
     "Проиграли пик + линии": "#ff5e5e",
     "Проиграли линии": "#ff7b7b",
     "Низкий импакт": "#ff9e64",
     "Слили мидгейм / лейт": "#f0b429",
+    "Мидгейм-камбэк": "#58c4dc",
     "Камбэк": "#f0b429",
     "Стомп линий": "#56e37a",
     "Перепикали": "#58c4dc",
@@ -99,6 +109,7 @@ class MatchesPage(QWidget):
     """Вкладка 4: Матчи команды — «Кто играл?», цветные линии, 5v5 Противостояние, график NW/XP и разбор линий."""
 
     request_sync_matches = Signal()
+    request_sync_match_deep = Signal(int)  # match_id
     team_changed = Signal()
 
     COOLDOWN_SECONDS = 15
@@ -132,6 +143,16 @@ class MatchesPage(QWidget):
         title_col.addWidget(self.title_lbl)
         title_col.addWidget(self.summary_lbl)
 
+        self.mode_matches_btn = QPushButton("Разбор матчей")
+        self.mode_matches_btn.setObjectName("RolePill")
+        self.mode_matches_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.mode_matches_btn.clicked.connect(lambda: self._switch_subview(0))
+
+        self.mode_analytics_btn = QPushButton("Ошибки команды")
+        self.mode_analytics_btn.setObjectName("RolePill")
+        self.mode_analytics_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.mode_analytics_btn.clicked.connect(lambda: self._switch_subview(1))
+
         self.add_player_btn = QPushButton("+ Игрок по SteamID64")
         self.add_player_btn.clicked.connect(self._open_add_player_dialog)
 
@@ -140,6 +161,8 @@ class MatchesPage(QWidget):
         self.sync_matches_btn.clicked.connect(self._on_sync_clicked)
 
         hdr.addLayout(title_col, 1)
+        hdr.addWidget(self.mode_matches_btn)
+        hdr.addWidget(self.mode_analytics_btn)
         hdr.addWidget(self.add_player_btn)
         hdr.addWidget(self.sync_matches_btn)
         root.addLayout(hdr)
@@ -158,7 +181,7 @@ class MatchesPage(QWidget):
             self.mode_filter.addItem(gm.label, gm.code)
         self.mode_filter.currentIndexChanged.connect(self._reload_list_only)
 
-        legend_lbl = QLabel("Линии (Т/М/Б): В+ стомп · В победа · Н ничья · П пораж. · П- разгром")
+        legend_lbl = QLabel("Линии (Топ/Мид/Бот): В+ стомп · В победа · Н ничья · П пораж. · П- разгром")
         legend_lbl.setObjectName("MutedLabel")
 
         flt.addWidget(QLabel("Игрок:"))
@@ -169,7 +192,10 @@ class MatchesPage(QWidget):
         flt.addWidget(legend_lbl)
         root.addLayout(flt)
 
-        # Основной сплиттер: слева список матчей, справа полноценный разбор (Противостояние 5v5 + График + Линии)
+        # Переключаемый стек: 0 = Разбор матчей (сплиттер), 1 = Аналитика ошибок команды
+        self.mode_stack = QStackedWidget()
+
+        # Основной сплиттер: слева список матчей, справа полноценный разбор (Противостояние 5v5 + График + Линии + Ошибки)
         splitter = QSplitter(Qt.Orientation.Horizontal)
 
         # --- Левая таблица матчей ---
@@ -204,7 +230,24 @@ class MatchesPage(QWidget):
         splitter.addWidget(self.table)
         splitter.addWidget(self.detail_scroll)
         splitter.setSizes([475, 735])
-        root.addWidget(splitter, 1)
+        self.mode_stack.addWidget(splitter)
+
+        # --- Подвкладка 2: Аналитика ошибок команды и игроков ---
+        self.analytics_scroll = QScrollArea()
+        self.analytics_scroll.setWidgetResizable(True)
+        self.analytics_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.analytics_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.mode_stack.addWidget(self.analytics_scroll)
+
+        root.addWidget(self.mode_stack, 1)
+        self._switch_subview(0)
+
+    def _switch_subview(self, idx: int) -> None:
+        self.mode_stack.setCurrentIndex(idx)
+        for i, btn in enumerate((self.mode_matches_btn, self.mode_analytics_btn)):
+            btn.setProperty("active", i == idx)
+            btn.style().unpolish(btn)
+            btn.style().polish(btn)
 
     def _open_add_player_dialog(self) -> None:
         dlg = TeamRosterDialog(self.db, prefill_slot=1, parent=self)
@@ -640,7 +683,315 @@ class MatchesPage(QWidget):
             ev_outer.addLayout(ev_row)
             lay.addWidget(ev_bar)
 
+        # -------- 4. Блок «Разбор ошибок (Алгоритм v2) + Глубокий разбор (1 запрос)» --------
+        lay.addWidget(self._make_mistakes_and_deep_card(match))
+
         self.detail_scroll.setWidget(container)
+
+    def _make_mistakes_and_deep_card(self, match: TeamMatch) -> QFrame:
+        deep_stats = self.db.get_match_deep_stats(match.match_id)
+        report = analyze_match_detailed(match, deep_stats=deep_stats)
+
+        card = QFrame()
+        card.setObjectName("ItemChip")
+        lay = QVBoxLayout(card)
+        lay.setContentsMargins(12, 10, 12, 10)
+        lay.setSpacing(8)
+
+        # Шапка блока + кнопка «Глубокий разбор (1 запрос)»
+        hdr = QHBoxLayout()
+        hdr.setSpacing(8)
+        t_lbl = QLabel("Разбор ошибок матча (4 стадии)")
+        t_lbl.setObjectName("StageTitle")
+        hdr.addWidget(t_lbl)
+        hdr.addStretch(1)
+
+        if report.turning_point_min is not None:
+            tp_btn = QPushButton(f"Перелом: {report.turning_point_label}")
+            tp_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            tp_btn.setStyleSheet(
+                "QPushButton { background-color: #29181b; color: #ff8b5c; border: 1px solid #6e3729; "
+                "border-radius: 5px; padding: 3px 8px; font-size: 11px; font-weight: 700; }"
+                "QPushButton:hover { border-color: #ff8b5c; }"
+            )
+            tp_btn.setToolTip("Нажмите, чтобы закрепить курсор графика на переломной минуте")
+            tp_btn.clicked.connect(
+                lambda _chk=False, m_idx=report.turning_point_min, g=self._active_graph: g.set_pinned_minute(m_idx)
+            )
+            hdr.addWidget(tp_btn)
+
+        deep_btn = QPushButton("Глубокий разбор (в кэше)" if deep_stats else "Глубокий разбор (1 запрос)")
+        deep_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        deep_btn.setStyleSheet(
+            "QPushButton { background-color: #162938; color: #58c4dc; border: 1px solid #2b5a73; "
+            "border-radius: 5px; padding: 3px 9px; font-size: 11px; font-weight: 700; }"
+            "QPushButton:hover { background-color: #1d374b; }"
+        )
+        deep_btn.setToolTip("Загружает CS@10м, тайминги ключевых артефактов, варды и стаки за 1 запрос STRATZ")
+        deep_btn.clicked.connect(lambda _chk=False, mid=match.match_id: self.request_sync_match_deep.emit(mid))
+        hdr.addWidget(deep_btn)
+        lay.addLayout(hdr)
+
+        # Полоса 4 стадий: Драфт | Линии 0–10м | Мидгейм 10–25м | Лейт 25м+
+        st_row = QHBoxLayout()
+        st_row.setSpacing(6)
+        status_palette = {
+            "good": ("#133624", "#56e37a", "#256d46"),
+            "neutral": ("#1a2433", "#cbd5e1", "#2c3d52"),
+            "bad": ("#3b171b", "#ff7b7b", "#7d2c35"),
+            "na": ("#141b24", "#64748b", "#222e3d"),
+        }
+        for st in report.stages:
+            bg, fg, bd = status_palette.get(st.status, status_palette["na"])
+            pill = QFrame()
+            pill.setStyleSheet(
+                f"background-color: {bg}; border: 1px solid {bd}; border-radius: 6px;"
+            )
+            pl = QHBoxLayout(pill)
+            pl.setContentsMargins(8, 4, 8, 4)
+            pl.setSpacing(5)
+            n_l = QLabel(st.name)
+            n_l.setStyleSheet("border: none; color: #9fb1c7; font-size: 10.5px; font-weight: 600;")
+            v_l = QLabel(st.summary)
+            v_l.setStyleSheet(f"border: none; color: {fg}; font-size: 11px; font-weight: 800;")
+            pl.addWidget(n_l)
+            pl.addStretch(1)
+            pl.addWidget(v_l)
+            st_row.addWidget(pill, 1)
+        lay.addLayout(st_row)
+
+        # Список конкретных ошибок матча
+        for mk in report.mistakes:
+            m_row = QHBoxLayout()
+            m_row.setSpacing(7)
+            if mk.severity == "high":
+                c_fg, c_bg = "#ff7b7b", "#38181d"
+            elif mk.severity == "medium":
+                c_fg, c_bg = "#f0b429", "#302510"
+            else:
+                c_fg, c_bg = "#56e37a", "#133022"
+            cat_lbl = QLabel(mk.category)
+            cat_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            cat_lbl.setFixedWidth(72)
+            cat_lbl.setStyleSheet(
+                f"background-color: {c_bg}; color: {c_fg}; border-radius: 4px; "
+                f"padding: 2px 5px; font-size: 10px; font-weight: 700;"
+            )
+            txt_lbl = QLabel(mk.text)
+            txt_lbl.setWordWrap(True)
+            txt_lbl.setStyleSheet("color: #dbe4f0; font-size: 11.5px;")
+            m_row.addWidget(cat_lbl)
+            m_row.addWidget(txt_lbl, 1)
+            if mk.minute is not None:
+                jump_btn = QPushButton(f"{mk.minute:02d}:00")
+                jump_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+                jump_btn.setFixedWidth(48)
+                jump_btn.setStyleSheet(
+                    "QPushButton { background-color: #16202c; color: #94a3b8; border: 1px solid #2b3c50; "
+                    "border-radius: 4px; padding: 1px 4px; font-size: 10px; }"
+                    "QPushButton:hover { color: #f0b429; border-color: #f0b429; }"
+                )
+                jump_btn.clicked.connect(
+                    lambda _chk=False, m_idx=mk.minute, g=self._active_graph: g.set_pinned_minute(m_idx)
+                )
+                m_row.addWidget(jump_btn)
+            lay.addLayout(m_row)
+
+        # Если загружен Глубокий разбор — выводим таблицу CS@10м, таймингов, вардов и стаков наших игроков
+        if deep_stats:
+            sep = QFrame()
+            sep.setFixedHeight(1)
+            sep.setStyleSheet("background-color: #212e3f;")
+            lay.addWidget(sep)
+
+            d_hdr = QLabel("Глубокий срез наших игроков (CS@10м · Тайминги предметов · Обзор и стаки)")
+            d_hdr.setStyleSheet("color: #58c4dc; font-size: 11px; font-weight: 700;")
+            lay.addWidget(d_hdr)
+
+            for p in match.players[:5]:
+                ds = deep_stats.get(p.steam_account_id)
+                if not ds:
+                    continue
+                t_parts = [f"{t['name']} {t['minute']}м" for t in (ds.get("timings") or [])[:4]]
+                t_str = ", ".join(t_parts) if t_parts else "—"
+                line_txt = (
+                    f"<b style='color:#f0f4f8;'>{p.alias_name}</b> "
+                    f"<span style='color:#8798b0;'>({p.hero_name})</span> · "
+                    f"CS@10м: <b style='color:#f0b429;'>{ds.get('cs10', 0)}</b> · "
+                    f"Стаки: <b>{ds.get('stacks', 0)}</b> · "
+                    f"Obs/Sen/Дев: <b>{ds.get('obs_wards', 0)}/{ds.get('sen_wards', 0)}/{ds.get('dewards', 0)}</b> · "
+                    f"Тайминги: <span style='color:#58c4dc;'>{t_str}</span>"
+                )
+                dl = QLabel(line_txt)
+                dl.setTextFormat(Qt.TextFormat.RichText)
+                dl.setWordWrap(True)
+                dl.setStyleSheet("font-size: 11px; color: #cbd5e1;")
+                lay.addWidget(dl)
+
+        return card
+
+    def _render_team_analytics(self, matches: list[TeamMatch]) -> None:
+        wrapper = QWidget()
+        w_lay = QVBoxLayout(wrapper)
+        w_lay.setContentsMargins(2, 4, 4, 10)
+        w_lay.setSpacing(12)
+
+        if not matches:
+            empty = QLabel("Нет матчей для аналитики. Загрузите матчи команды кнопкой сверху.")
+            empty.setObjectName("MutedLabel")
+            empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            w_lay.addWidget(empty)
+            self.analytics_scroll.setWidget(wrapper)
+            return
+
+        an = compute_team_error_analytics(matches)
+
+        # 1. Верхние KPI аналитики ошибок
+        kpi = QGridLayout()
+        kpi.setSpacing(10)
+        c1 = StatCard("Винрейт выборки", f"{an.win_rate:.1f}%", f"{an.wins}В – {an.losses}П ({an.total_matches} игр)")
+        c2 = StatCard(
+            "Винрейт 5-стака",
+            f"{an.five_stack_wr:.1f}%" if an.five_stack_matches else "—",
+            f"5 игроков: {an.five_stack_matches} игр · Пати 2–4: {an.party_small_matches} ({an.party_small_wr:.0f}%)",
+        )
+        throw_pct = round(an.throw_count / max(1, an.losses) * 100.0) if an.losses else 0
+        c3 = StatCard("Сливы перевеса (Throw)", f"{an.throw_count} ({throw_pct}%)", f"Камбэков команды: {an.comeback_count}")
+        c4 = StatCard(
+            "Урон по вышкам (Поб / Пор)",
+            f"{an.avg_tower_dmg_wins // 1000}k vs {an.avg_tower_dmg_losses // 1000}k",
+            f"Победы: {an.avg_tower_dmg_wins:,} · Поражения: {an.avg_tower_dmg_losses:,}".replace(",", " "),
+        )
+        c1.set_data(f"{an.win_rate:.1f}%", f"{an.wins}В – {an.losses}П ({an.total_matches} игр)", "#56e37a" if an.win_rate >= 50 else "#ff7b7b")
+        c2.set_data(
+            f"{an.five_stack_wr:.1f}%" if an.five_stack_matches else "—",
+            f"5-стак: {an.five_stack_matches} игр · Пати 2–4: {an.party_small_matches} ({an.party_small_wr:.0f}%)",
+            "#58c4dc",
+        )
+        c3.set_data(f"{an.throw_count} ({throw_pct}%)", f"Из {an.losses} поражений · Камбэков: {an.comeback_count}", "#ff6b6b" if an.throw_count else "#56e37a")
+        c4.set_data(
+            f"{an.avg_tower_dmg_wins / 1000.0:.1f}k vs {an.avg_tower_dmg_losses / 1000.0:.1f}k",
+            "Средний урон команды по строениям",
+            "#f0b429",
+        )
+        kpi.addWidget(c1, 0, 0)
+        kpi.addWidget(c2, 0, 1)
+        kpi.addWidget(c3, 0, 2)
+        kpi.addWidget(c4, 0, 3)
+        w_lay.addLayout(kpi)
+
+        # 2. Средний ряд: Куда уходят поражения (слева) + Профиль ошибок 5 игроков (справа)
+        mid = QHBoxLayout()
+        mid.setSpacing(12)
+
+        loss_card = QFrame()
+        loss_card.setObjectName("Card")
+        ll = QVBoxLayout(loss_card)
+        ll.setContentsMargins(14, 12, 14, 12)
+        ll.setSpacing(8)
+        lt = QLabel(f"Куда уходят поражения ({an.losses})")
+        lt.setObjectName("SectionTitle")
+        ll.addWidget(lt)
+
+        if an.loss_reasons:
+            for tag, cnt, pct in an.loss_reasons:
+                col = VERDICT_COLORS.get(tag, "#ff7b7b")
+                rh = QHBoxLayout()
+                rl = QLabel(tag)
+                rl.setStyleSheet(f"color: {col}; font-size: 12px; font-weight: 700;")
+                rv = QLabel(f"{cnt} игр ({pct:.0f}%)")
+                rv.setStyleSheet("color: #cbd5e1; font-size: 11.5px; font-weight: 600;")
+                rh.addWidget(rl)
+                rh.addStretch(1)
+                rh.addWidget(rv)
+                ll.addLayout(rh)
+
+                pb = QProgressBar()
+                pb.setRange(0, 100)
+                pb.setValue(int(round(pct)))
+                pb.setTextVisible(False)
+                pb.setFixedHeight(7)
+                pb.setStyleSheet(
+                    f"QProgressBar {{ background-color: #10161f; border: 1px solid #202c3d; border-radius: 3px; }}"
+                    f"QProgressBar::chunk {{ background-color: {col}; border-radius: 3px; }}"
+                )
+                ll.addWidget(pb)
+        else:
+            no_l = QLabel("Поражений в выборке нет!")
+            no_l.setObjectName("MutedLabel")
+            ll.addWidget(no_l)
+
+        if an.duo_stats:
+            sep = QFrame()
+            sep.setFixedHeight(1)
+            sep.setStyleSheet("background-color: #202c3d; margin-top: 6px;")
+            ll.addWidget(sep)
+            dt = QLabel("Связки игроков (Дуо WR)")
+            dt.setStyleSheet("color: #58c4dc; font-size: 12px; font-weight: 700; margin-top: 4px;")
+            ll.addWidget(dt)
+            for pair_name, pmc, pwr in an.duo_stats:
+                dr = QHBoxLayout()
+                dl1 = QLabel(pair_name)
+                dl1.setStyleSheet("color: #e2e8f0; font-size: 11.5px;")
+                pcol = "#56e37a" if pwr >= 55.0 else ("#ff7b7b" if pwr < 45.0 else "#f0b429")
+                dl2 = QLabel(f"{pwr:.0f}% ({pmc} игр)")
+                dl2.setStyleSheet(f"color: {pcol}; font-size: 11.5px; font-weight: 700;")
+                dr.addWidget(dl1)
+                dr.addStretch(1)
+                dr.addWidget(dl2)
+                ll.addLayout(dr)
+        ll.addStretch(1)
+
+        # Таблица личных профилей ошибок игроков
+        prof_card = QFrame()
+        prof_card.setObjectName("Card")
+        pl = QVBoxLayout(prof_card)
+        pl.setContentsMargins(14, 12, 14, 12)
+        pl.setSpacing(8)
+        pt = QLabel("Точки роста каждого игрока команды")
+        pt.setObjectName("SectionTitle")
+        pl.addWidget(pt)
+
+        ptable = QTableWidget(len(an.player_profiles), 8)
+        ptable.setHorizontalHeaderLabels(["Игрок", "Игры", "WR %", "IMP", "Смерти", "KP %", "Вышки", "Частая ошибка"])
+        ptable.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        ptable.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        ptable.setAlternatingRowColors(True)
+        ptable.verticalHeader().setVisible(False)
+        ptable.verticalHeader().setDefaultSectionSize(34)
+        ph = ptable.horizontalHeader()
+        ph.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        for col_i in range(1, 7):
+            ph.setSectionResizeMode(col_i, QHeaderView.ResizeMode.ResizeToContents)
+        ph.setSectionResizeMode(7, QHeaderView.ResizeMode.Stretch)
+
+        for r_i, prof in enumerate(an.player_profiles):
+            ptable.setItem(r_i, 0, QTableWidgetItem(prof.player_name))
+            ptable.setItem(r_i, 1, QTableWidgetItem(str(prof.matches)))
+            wr_it = QTableWidgetItem(f"{prof.win_rate:.0f}%")
+            wr_it.setForeground(QColor("#56e37a" if prof.win_rate >= 52 else ("#ff7b7b" if prof.win_rate < 46 else "#f0b429")))
+            ptable.setItem(r_i, 2, wr_it)
+            imp_it = QTableWidgetItem(f"{prof.avg_imp:+.1f}")
+            imp_it.setForeground(QColor("#56e37a" if prof.avg_imp >= 0 else "#ff7b7b"))
+            ptable.setItem(r_i, 3, imp_it)
+            d_it = QTableWidgetItem(f"{prof.avg_deaths:.1f}")
+            d_it.setForeground(QColor("#ff7b7b" if prof.avg_deaths >= 8.0 else "#cbd5e1"))
+            ptable.setItem(r_i, 4, d_it)
+            ptable.setItem(r_i, 5, QTableWidgetItem(f"{prof.avg_kp_pct:.0f}%"))
+            ptable.setItem(r_i, 6, QTableWidgetItem(f"{prof.avg_tower_dmg:,}".replace(",", " ")))
+            mk_it = QTableWidgetItem(prof.top_mistake)
+            mk_it.setForeground(QColor("#f0b429" if prof.top_mistake != "Стабильная игра" else "#56e37a"))
+            ptable.setItem(r_i, 7, mk_it)
+
+        ptable.setMinimumHeight(210)
+        pl.addWidget(ptable, 1)
+
+        mid.addWidget(loss_card, 10)
+        mid.addWidget(prof_card, 15)
+        w_lay.addLayout(mid, 1)
+        w_lay.addStretch(1)
+
+        self.analytics_scroll.setWidget(wrapper)
 
     @staticmethod
     def _select_highlight_events(events: list[dict], limit: int = 5) -> list[dict]:
@@ -745,7 +1096,10 @@ class MatchesPage(QWidget):
             self._selected_match_id = None
             self._selected_player_sid = None
             self._render_match_detail(None)
+            self._render_team_analytics([])
             return
+
+        self._render_team_analytics(matches)
 
         if self._selected_match_id not in self._matches_by_id:
             self._selected_match_id = matches[0].match_id

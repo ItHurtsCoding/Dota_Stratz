@@ -316,3 +316,71 @@ QStatusBar {
     border-top: 1px solid #1f2a38;
 }
 """
+
+
+def build_stylesheet(theme: str = "dark", font_scale: float = 1.0) -> str:
+    """Генерирует QSS для выбранной темы (dark / oled / light) и масштаба шрифта (0.9 / 1.0 / 1.15)."""
+    scale = max(0.85, min(1.25, float(font_scale)))
+    base_px = int(round(13 * scale))
+    title_px = int(round(15 * scale))
+    app_px = int(round(17 * scale))
+    muted_px = int(round(12 * scale))
+
+    qss = DARK_STYLESHEET
+    if theme == "oled":
+        replacements = {
+            "#0f141b": "#05070a",
+            "#0b0f15": "#020305",
+            "#131a24": "#090c11",
+            "#161e29": "#0c1017",
+            "#121923": "#080b10",
+            "#131a23": "#090d13",
+            "#17202c": "#0e131b",
+            "#1a2330": "#101620",
+            "#243040": "#1c2635",
+            "#1f2a38": "#17202c",
+        }
+        for old, new in replacements.items():
+            qss = qss.replace(old, new)
+    elif theme == "light":
+        replacements = {
+            "#0f141b": "#f1f5f9",
+            "#0b0f15": "#e2e8f0",
+            "#131a24": "#ffffff",
+            "#161e29": "#ffffff",
+            "#121923": "#f8fafc",
+            "#131a23": "#ffffff",
+            "#17202c": "#f8fafc",
+            "#1a2330": "#e2e8f0",
+            "#1d2836": "#e2e8f0",
+            "#263547": "#cbd5e1",
+            "#0d1219": "#ffffff",
+            "#151d28": "#ffffff",
+            "#0e141c": "#e2e8f0",
+            "#243040": "#cbd5e1",
+            "#1f2a38": "#cbd5e1",
+            "#29374a": "#94a3b8",
+            "#2e3e52": "#94a3b8",
+            "#e6edf3": "#0f172a",
+            "#f0f4f8": "#0f172a",
+            "#ffffff": "#0f172a",
+            "#8798b0": "#475569",
+            "#9fb1c7": "#334155",
+            "#a9bad0": "#334155",
+            "#243952": "#dbeafe",
+            "#273a52": "#dbeafe",
+        }
+        for old, new in replacements.items():
+            qss = qss.replace(old, new)
+        # Возвращаем белый текст на красной CTA-кнопке
+        qss += "\nQPushButton#PrimaryButton { color: #ffffff; }\n"
+
+    if abs(scale - 1.0) > 0.01:
+        qss += (
+            f"\nQMainWindow, QDialog, QWidget {{ font-size: {base_px}px; }}"
+            f"\n#SectionTitle {{ font-size: {title_px}px; }}"
+            f"\n#AppTitle {{ font-size: {app_px}px; }}"
+            f"\n#MutedLabel {{ font-size: {muted_px}px; }}\n"
+        )
+    return qss
+

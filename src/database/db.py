@@ -272,6 +272,12 @@ class DatabaseManager:
                     updated_at TEXT NOT NULL,
                     PRIMARY KEY (hero_id, bracket_basic)
                 );
+
+                CREATE TABLE IF NOT EXISTS match_deep_stats (
+                    match_id INTEGER PRIMARY KEY,
+                    payload_json TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
                 """
             )
             # Безопасная миграция team_members
@@ -1709,6 +1715,78 @@ class DatabaseManager:
                 "vs": v if isinstance(v, list) else [],
             }
         return out
+
+    # ------------------------------------------------------------------
+    # Match Deep Stats Cache + Maintenance Helpers
+    # ------------------------------------------------------------------
+    def save_match_deep_stats(self, match_id: int, players_map: dict[int, dict]) -> None:
+        now = utc_now_iso()
+        serialized = {str(k): v for k, v in players_map.items()}
+        with self.connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO match_deep_stats (match_id, payload_json, updated_at)
+                VALUES (?, ?, ?)
+                ON CONFLICT(match_id) DO UPDATE SET
+                    payload_json = excluded.payload_json,
+                    updated_at = excluded.updated_at
+                """,
+                (int(match_id), json.dumps(serialized, ensure_ascii=False), now),
+            )
+
+    def get_match_deep_stats(self, match_id: int) -> dict[int, dict] | None:
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT payload_json FROM match_deep_stats WHERE match_id = ?",
+                (int(match_id),),
+            ).fetchone()
+        if not row:
+            return None
+        try:
+            raw = json.loads(row["payload_json"] or "{}")
+            return {int(k): v for k, v in raw.items() if isinstance(v, dict)}
+        except Exception:
+            return None
+
+    def update_match_verdicts(self, updates: list[tuple[int, str, str]]) -> int:
+        if not updates:
+            return 0
+        with self.connect() as conn:
+            conn.executemany(
+                "UPDATE team_matches SET verdict_tag = ?, verdict_reason = ? WHERE match_id = ?",
+                [(tag, reason, int(mid)) for mid, tag, reason in updates],
+            )
+        return len(updates)
+
+    def get_recent_api_logs(self, limit: int = 12) -> list[dict]:
+        with self.connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT provider, operation, status_code, cost_units, duration_ms, error_message, created_at
+                FROM api_usage_log
+                ORDER BY id DESC
+                LIMIT ?
+                """,
+                (int(limit),),
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def clear_cache_category(self, category: str) -> int:
+        table_map = {
+            "builds": ("hero_pro_builds", "meta_hero_items"),
+            "matchups": ("hero_matchups",),
+            "meta": ("meta_hero_stats", "overview_role_meta"),
+            "deep_matches": ("match_deep_stats",),
+        }
+        tables = table_map.get(category)
+        if not tables:
+            return 0
+        removed = 0
+        with self.connect() as conn:
+            for tbl in tables:
+                cur = conn.execute(f"DELETE FROM {tbl}")
+                removed += cur.rowcount if cur.rowcount and cur.rowcount > 0 else 0
+        return removed
 
     # ------------------------------------------------------------------
     # API Usage & Token Quota Logging

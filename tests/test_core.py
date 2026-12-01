@@ -447,6 +447,64 @@ def test_draft_simulator_evaluation(tmp_path: Path) -> None:
     assert ev.pick_reports[0].has_matchup_data is True
 
 
+def test_match_analyzer_v2_throw_and_comeback() -> None:
+    from src.models.domain import TeamMatch, TeamMatchPlayer
+    from src.services.match_analyzer import analyze_match_detailed, compute_team_error_analytics
+    from src.ui.styles import build_stylesheet
+
+    p1 = TeamMatchPlayer(
+        match_id=1, steam_account_id=10, alias_name="Богдан", persona_name="Vilmarey",
+        hero_id=1, hero_name="Anti-Mage", hero_internal_name="npc_dota_hero_antimage",
+        is_radiant=True, is_victory=False, position="POSITION_1", lane="SAFE_LANE",
+        imp=-20, award="", kills=2, deaths=11, assists=4, last_hits=180, denies=5,
+        networth=15000, gpm=410, xpm=480, hero_damage=12000, tower_damage=400,
+        item_ids=[63, 145], is_our_stack=True,
+    )
+    e1 = TeamMatchPlayer(
+        match_id=1, steam_account_id=99, alias_name="Enemy", persona_name="Enemy",
+        hero_id=6, hero_name="Drow", hero_internal_name="npc_dota_hero_drow_ranger",
+        is_radiant=False, is_victory=True, position="POSITION_1", lane="SAFE_LANE",
+        imp=25, award="MVP", kills=15, deaths=2, assists=10, last_hits=310, denies=12,
+        networth=26000, gpm=650, xpm=720, hero_damage=35000, tower_damage=9000,
+        item_ids=[116], is_our_stack=False,
+    )
+    # Матч, где команда вела +9.5k NW, а потом проиграла (Throw!)
+    throw_match = TeamMatch(
+        match_id=1, start_timestamp=1790000000, duration_seconds=2400, game_mode="ALL_PICK_RANKED",
+        actual_rank=65, team_is_radiant=True, is_victory=False, is_parsed=True,
+        draft_wr_pct=43.0, nw_lead_10m=1500, nw_lead_end=-6000,
+        top_lane="WIN", mid_lane="TIE", bot_lane="WIN",
+        verdict_tag="", verdict_reason="", avg_imp=-10.0,
+        players=[p1], all_players=[p1, e1],
+        nw_leads=[0, 500, 1000, 1500, 2000, 3000, 5000, 7000, 9500, 8000, 4000, 1000, -2000, -4000, -6000],
+    )
+    rep = analyze_match_detailed(throw_match)
+    assert rep.is_throw is True
+    assert "Throw" in rep.verdict_tag or "HG" in rep.verdict_tag
+    assert len(rep.stages) == 4
+    assert any(m.category == "Throw" for m in rep.mistakes)
+    assert any(m.category == "Фарм" for m in rep.mistakes)
+
+    # Камбэк с -7k в мидгейме
+    cb_match = TeamMatch(
+        match_id=2, start_timestamp=1790001000, duration_seconds=2200, game_mode="ALL_PICK_RANKED",
+        actual_rank=65, team_is_radiant=True, is_victory=True, is_parsed=True,
+        draft_wr_pct=50.0, nw_lead_10m=-1000, nw_lead_end=12000,
+        top_lane="TIE", mid_lane="LOSS", bot_lane="WIN",
+        verdict_tag="", verdict_reason="", avg_imp=12.0,
+        players=[p1], all_players=[p1, e1],
+        nw_leads=[0, -500, -1000, -3000, -7000, -5000, -1000, 4000, 9000, 12000],
+    )
+    rep2 = analyze_match_detailed(cb_match)
+    assert rep2.is_comeback is True
+    assert rep2.verdict_tag == "Мидгейм-камбэк"
+
+    an = compute_team_error_analytics([throw_match, cb_match])
+    assert an.total_matches == 2 and an.throw_count == 1 and an.comeback_count == 1
+    assert "#05070a" in build_stylesheet("oled", 1.0)
+    assert "#f1f5f9" in build_stylesheet("light", 1.15)
+
+
 def test_gui_headless_smoke(tmp_path: Path) -> None:
     os.environ["QT_QPA_PLATFORM"] = "offscreen"
     os.environ["AUTO_SYNC_ON_STARTUP"] = "false"

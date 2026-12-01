@@ -55,11 +55,16 @@ TIER_STYLES: dict[str, tuple[str, str]] = {
 }
 
 VERDICT_PILL_COLORS: dict[str, str] = {
+    "Слили преимущество (Throw)": "#ff5252",
+    "Не дожали / провал на HG": "#ff6b6b",
+    "Рассыпались в мидгейме": "#ff8b5c",
+    "Провал кора / фид": "#ff7b7b",
     "Проиграли из-за пика": "#d299ff",
     "Проиграли пик + линии": "#ff5e5e",
     "Проиграли линии": "#ff7b7b",
     "Низкий импакт": "#ff9e64",
     "Слили мидгейм / лейт": "#f0b429",
+    "Мидгейм-камбэк": "#58c4dc",
     "Камбэк": "#f0b429",
     "Стомп линий": "#56e37a",
     "Перепикали": "#58c4dc",
@@ -355,13 +360,13 @@ class OverviewPage(QWidget):
         cards_row.setSpacing(12)
 
         self.patch_card = StatCard("Актуальный патч")
-        self.leader_card = StatCard("Король 7k+ меты")
-        self.last_match_kpi_card = StatCard("Последний матч команды")
+        self.stack5_card = StatCard("Винрейт 5-стака")
+        self.last_match_kpi_card = StatCard("Последний матч (5 игр.)")
         self.avg_rank_card = StatCard("Средний рейтинг команды")
         self.team_card = StatCard("Форма команды")
 
         cards_row.addWidget(self.patch_card, 0, 0)
-        cards_row.addWidget(self.leader_card, 0, 1)
+        cards_row.addWidget(self.stack5_card, 0, 1)
         cards_row.addWidget(self.last_match_kpi_card, 0, 2)
         cards_row.addWidget(self.avg_rank_card, 0, 3)
         cards_row.addWidget(self.team_card, 0, 4)
@@ -664,19 +669,23 @@ class OverviewPage(QWidget):
             col_lay.addStretch(1)
             self.columns_layout.addWidget(col_frame, 1)
 
-    def _render_latest_match_and_cohort(self, matches: list[TeamMatch]) -> None:
+    def _render_latest_match_and_cohort(
+        self,
+        five_stack_matches: list[TeamMatch],
+        recent_matches: list[TeamMatch],
+    ) -> None:
         self._clear_layout(self.latest_match_layout)
         self._clear_layout(self.cohort_layout)
 
-        # ---- Заголовок левого блока ----
+        # ---- Заголовок левого блока (ТОЛЬКО матчи в полном составе 5 игроков) ----
         l_hdr = QHBoxLayout()
-        l_title = QLabel("Последний матч команды")
+        l_title = QLabel("Последний матч команды (5 игроков)")
         l_title.setObjectName("SectionTitle")
         l_hdr.addWidget(l_title)
         l_hdr.addStretch(1)
 
-        if matches:
-            latest = matches[0]
+        if five_stack_matches:
+            latest = five_stack_matches[0]
             open_btn = QPushButton("Открыть разбор →")
             open_btn.setObjectName("GhostButton")
             open_btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -690,180 +699,178 @@ class OverviewPage(QWidget):
             l_hdr.addWidget(open_btn)
         self.latest_match_layout.addLayout(l_hdr)
 
-        # ---- Заголовок правого блока ----
+        # ---- Заголовок правого блока: «Последние игры» ----
         r_hdr = QHBoxLayout()
-        r_title = QLabel(f"Когорта последних игр ({min(len(matches), 10)})" if matches else "Когорта последних игр")
+        r_title = QLabel("Последние игры")
         r_title.setObjectName("SectionTitle")
         r_hdr.addWidget(r_title)
         r_hdr.addStretch(1)
         self.cohort_layout.addLayout(r_hdr)
 
-        if not matches:
-            empty_l = QLabel("Матчи команды ещё не загружены. Перейдите на вкладку «Матчи» и нажмите «Обновить матчи».")
+        if not five_stack_matches:
+            empty_l = QLabel(
+                "Полных матчей команды (5 из 5 игроков) в БД пока нет. "
+                "Матчи на 1–4 игроков сюда не попадают — обновите вкладку «Матчи» после совместной игры впятером."
+            )
             empty_l.setObjectName("MutedLabel")
             empty_l.setWordWrap(True)
             self.latest_match_layout.addWidget(empty_l)
             self.latest_match_layout.addStretch(1)
+        else:
+            # ==================================================================
+            # ЛЕВАЯ ЧАСТЬ: Детальная сводка последнего матча 5-стака
+            # ==================================================================
+            m = five_stack_matches[0]
+            meta_row = QHBoxLayout()
+            meta_row.setSpacing(8)
 
-            empty_r = QLabel("После загрузки матчей здесь появится серия формы (В/П), средний импакт, статистика линий и частые причины поражений.")
+            res_badge = QLabel("ПОБЕДА" if m.is_victory else "ПОРАЖЕНИЕ")
+            res_bg = "#133624" if m.is_victory else "#3b171b"
+            res_fg = "#56e37a" if m.is_victory else "#ff7b7b"
+            res_bd = "#256d46" if m.is_victory else "#7d2c35"
+            res_badge.setStyleSheet(
+                f"background-color: {res_bg}; color: {res_fg}; border: 1px solid {res_bd}; "
+                f"border-radius: 5px; padding: 3px 9px; font-size: 11.5px; font-weight: 800;"
+            )
+            meta_row.addWidget(res_badge)
+
+            side_txt = "Силы Света" if m.team_is_radiant else "Силы Тьмы"
+            info_txt = f"#{m.match_id} · {_fmt_duration(m.duration_seconds)} · {side_txt}"
+            ago = _fmt_unix_ago(m.start_timestamp)
+            if ago:
+                info_txt += f" · {ago}"
+            meta_lbl = QLabel(info_txt)
+            meta_lbl.setStyleSheet("color: #cbd5e1; font-size: 12px; font-weight: 600;")
+            meta_row.addWidget(meta_lbl)
+            meta_row.addStretch(1)
+
+            if m.verdict_tag:
+                v_col = VERDICT_PILL_COLORS.get(m.verdict_tag, "#94a3b8")
+                v_lbl = QLabel(m.verdict_tag)
+                v_lbl.setStyleSheet(
+                    f"background-color: #121a25; color: {v_col}; border: 1px solid {v_col}; "
+                    f"border-radius: 5px; padding: 2px 8px; font-size: 11px; font-weight: 700;"
+                )
+                meta_row.addWidget(v_lbl)
+            self.latest_match_layout.addLayout(meta_row)
+
+            # Полоса ключевых метрик матча: Драфт · Линии (Топ/Мид/Бот) · NW 10м · Итог NW · IMP
+            stats_bar = QFrame()
+            stats_bar.setStyleSheet(
+                "background-color: #111822; border: 1px solid #202c3d; border-radius: 7px;"
+            )
+            sb_lay = QHBoxLayout(stats_bar)
+            sb_lay.setContentsMargins(10, 7, 10, 7)
+            sb_lay.setSpacing(8)
+
+            if m.draft_wr_pct is not None:
+                d_col = "#56e37a" if m.draft_wr_pct >= 52.0 else ("#ff7b7b" if m.draft_wr_pct <= 47.0 else "#cbd5e1")
+                d_tag = "Сильный" if m.draft_wr_pct >= 52.0 else ("Слабый" if m.draft_wr_pct <= 47.0 else "Ровный")
+                draft_lbl = QLabel(
+                    f"<span style='color:#8798b0;'>Драфт:</span> "
+                    f"<span style='color:{d_col}; font-weight:700;'>{m.draft_wr_pct:.0f}% ({d_tag})</span>"
+                )
+                draft_lbl.setTextFormat(Qt.TextFormat.RichText)
+                draft_lbl.setStyleSheet("border: none; font-size: 11.5px;")
+                sb_lay.addWidget(draft_lbl)
+
+            for lane_name, outcome in (("Топ", m.top_lane), ("Мид", m.mid_lane), ("Бот", m.bot_lane)):
+                short, full_ru, bg, fg = LANE_BADGE_SPEC.get(outcome, ("?", "Нет данных", "#1c2430", "#7c8ea6"))
+                lb = QLabel(f"{lane_name} · {short}")
+                lb.setToolTip(f"{lane_name} — {full_ru}")
+                lb.setStyleSheet(
+                    f"background-color: {bg}; color: {fg}; border: none; "
+                    f"border-radius: 4px; padding: 2px 6px; font-size: 10.5px; font-weight: 700;"
+                )
+                sb_lay.addWidget(lb)
+
+            sb_lay.addStretch(1)
+
+            nw10_col = "#56e37a" if (m.nw_lead_10m or 0) >= 0 else "#ff7b7b"
+            nwend_col = "#56e37a" if (m.nw_lead_end or 0) >= 0 else "#ff7b7b"
+            imp_col = "#56e37a" if m.avg_imp >= 0 else "#ff7b7b"
+            econ_lbl = QLabel(
+                f"<span style='color:#8798b0;'>10м:</span> <span style='color:{nw10_col}; font-weight:700;'>{_fmt_signed_k(m.nw_lead_10m)}</span>"
+                f" · "
+                f"<span style='color:#8798b0;'>Итог:</span> <span style='color:{nwend_col}; font-weight:700;'>{_fmt_signed_k(m.nw_lead_end)}</span>"
+                f" · "
+                f"<span style='color:#8798b0;'>IMP:</span> <span style='color:{imp_col}; font-weight:700;'>{m.avg_imp:+.1f}</span>"
+            )
+            econ_lbl.setTextFormat(Qt.TextFormat.RichText)
+            econ_lbl.setStyleSheet("border: none; font-size: 11.5px;")
+            sb_lay.addWidget(econ_lbl)
+            self.latest_match_layout.addWidget(stats_bar)
+
+            # Карточки всех 5 наших игроков в этом матче
+            our_players = m.players[:5]
+            if our_players:
+                p_row = QHBoxLayout()
+                p_row.setSpacing(6)
+                for p in our_players:
+                    pc = QFrame()
+                    pc.setObjectName("ItemChip")
+                    pl = QVBoxLayout(pc)
+                    pl.setContentsMargins(7, 5, 7, 5)
+                    pl.setSpacing(3)
+
+                    top_p = QHBoxLayout()
+                    top_p.setSpacing(5)
+                    hpath = self.icons.assets.get_hero_icon_path(p.hero_internal_name)
+                    hpm = QPixmap(str(hpath)) if hpath else QPixmap()
+                    himg = QLabel()
+                    himg.setFixedSize(36, 21)
+                    himg.setPixmap(_rounded_pixmap(hpm, 36, 21, radius=4))
+                    top_p.addWidget(himg)
+
+                    pname = p.alias_name or p.persona_name or str(p.steam_account_id)
+                    if len(pname) > 10:
+                        pname = pname[:9] + "…"
+                    nl = QLabel(pname)
+                    nl.setStyleSheet("font-size: 11.5px; font-weight: 700; color: #f0f4f8;")
+                    top_p.addWidget(nl, 1)
+
+                    if p.award:
+                        aw_pm = draw_award_badge_pixmap(p.award, size=16)
+                        if not aw_pm.isNull():
+                            aw_lbl = QLabel()
+                            aw_lbl.setFixedSize(16, 16)
+                            aw_lbl.setPixmap(aw_pm)
+                            aw_lbl.setToolTip(p.award)
+                            top_p.addWidget(aw_lbl)
+                    pl.addLayout(top_p)
+
+                    kda_row = QHBoxLayout()
+                    kda_row.setSpacing(4)
+                    kda_lbl = QLabel(f"{p.kills}/{p.deaths}/{p.assists}")
+                    kda_lbl.setStyleSheet("color: #e2e8f0; font-size: 11px; font-weight: 600;")
+                    p_imp_col = "#56e37a" if p.imp > 0 else ("#ff7b7b" if p.imp < 0 else "#94a3b8")
+                    imp_pill = QLabel(f"{p.imp:+d}")
+                    imp_pill.setStyleSheet(f"color: {p_imp_col}; font-size: 10.5px; font-weight: 700;")
+                    kda_row.addWidget(kda_lbl)
+                    kda_row.addStretch(1)
+                    kda_row.addWidget(imp_pill)
+                    pl.addLayout(kda_row)
+
+                    nw_k = f"{p.networth / 1000.0:.1f}k" if p.networth >= 1000 else str(p.networth)
+                    sub_p = QLabel(f"{p.hero_name} · {nw_k}")
+                    sub_p.setStyleSheet("color: #8798b0; font-size: 10px;")
+                    pl.addWidget(sub_p)
+
+                    p_row.addWidget(pc, 1)
+                self.latest_match_layout.addLayout(p_row)
+            self.latest_match_layout.addStretch(1)
+
+        # ==================================================================
+        # ПРАВАЯ ЧАСТЬ: «Последние игры» (серия до 10 игр)
+        # ==================================================================
+        cohort = (five_stack_matches or recent_matches)[:10]
+        if not cohort:
+            empty_r = QLabel("После загрузки матчей здесь появится серия формы (В/П), средний импакт, линии и главные причины поражений.")
             empty_r.setObjectName("MutedLabel")
             empty_r.setWordWrap(True)
             self.cohort_layout.addWidget(empty_r)
             self.cohort_layout.addStretch(1)
             return
-
-        # ==================================================================
-        # ЛЕВАЯ ЧАСТЬ: Детальная сводка последнего матча
-        # ==================================================================
-        m = matches[0]
-        meta_row = QHBoxLayout()
-        meta_row.setSpacing(8)
-
-        res_badge = QLabel("ПОБЕДА" if m.is_victory else "ПОРАЖЕНИЕ")
-        res_bg = "#133624" if m.is_victory else "#3b171b"
-        res_fg = "#56e37a" if m.is_victory else "#ff7b7b"
-        res_bd = "#256d46" if m.is_victory else "#7d2c35"
-        res_badge.setStyleSheet(
-            f"background-color: {res_bg}; color: {res_fg}; border: 1px solid {res_bd}; "
-            f"border-radius: 5px; padding: 3px 9px; font-size: 11.5px; font-weight: 800;"
-        )
-        meta_row.addWidget(res_badge)
-
-        side_txt = "Силы Света" if m.team_is_radiant else "Силы Тьмы"
-        info_txt = f"#{m.match_id} · {_fmt_duration(m.duration_seconds)} · {side_txt}"
-        ago = _fmt_unix_ago(m.start_timestamp)
-        if ago:
-            info_txt += f" · {ago}"
-        meta_lbl = QLabel(info_txt)
-        meta_lbl.setStyleSheet("color: #cbd5e1; font-size: 12px; font-weight: 600;")
-        meta_row.addWidget(meta_lbl)
-        meta_row.addStretch(1)
-
-        if m.verdict_tag:
-            v_col = VERDICT_PILL_COLORS.get(m.verdict_tag, "#94a3b8")
-            v_lbl = QLabel(m.verdict_tag)
-            v_lbl.setStyleSheet(
-                f"background-color: #121a25; color: {v_col}; border: 1px solid {v_col}; "
-                f"border-radius: 5px; padding: 2px 8px; font-size: 11px; font-weight: 700;"
-            )
-            meta_row.addWidget(v_lbl)
-        self.latest_match_layout.addLayout(meta_row)
-
-        # Полоса ключевых метрик матча: Драфт · Линии (В+/В/Н/П/П-) · NW 10м · Итог NW · IMP
-        stats_bar = QFrame()
-        stats_bar.setStyleSheet(
-            "background-color: #111822; border: 1px solid #202c3d; border-radius: 7px;"
-        )
-        sb_lay = QHBoxLayout(stats_bar)
-        sb_lay.setContentsMargins(10, 7, 10, 7)
-        sb_lay.setSpacing(10)
-
-        # Драфт
-        if m.draft_wr_pct is not None:
-            d_col = "#56e37a" if m.draft_wr_pct >= 52.0 else ("#ff7b7b" if m.draft_wr_pct <= 47.0 else "#cbd5e1")
-            d_tag = "Сильный" if m.draft_wr_pct >= 52.0 else ("Слабый" if m.draft_wr_pct <= 47.0 else "Ровный")
-            draft_lbl = QLabel(
-                f"<span style='color:#8798b0;'>Драфт:</span> "
-                f"<span style='color:{d_col}; font-weight:700;'>{m.draft_wr_pct:.0f}% ({d_tag})</span>"
-            )
-            draft_lbl.setTextFormat(Qt.TextFormat.RichText)
-            draft_lbl.setStyleSheet("border: none; font-size: 12px;")
-            sb_lay.addWidget(draft_lbl)
-
-        # Линии
-        lanes_lbl = QLabel("Линии:")
-        lanes_lbl.setStyleSheet("border: none; color: #8798b0; font-size: 12px;")
-        sb_lay.addWidget(lanes_lbl)
-        for lane_name, outcome in (("Т", m.top_lane), ("М", m.mid_lane), ("Б", m.bot_lane)):
-            short, bg, fg, bd = LANE_BADGE_SPEC.get(outcome, ("?", "#1c2430", "#7c8ea6", "#2a3545"))
-            lb = QLabel(f"{lane_name}:{short}")
-            lb.setStyleSheet(
-                f"background-color: {bg}; color: {fg}; border: 1px solid {bd}; "
-                f"border-radius: 4px; padding: 1px 6px; font-size: 11px; font-weight: 700;"
-            )
-            sb_lay.addWidget(lb)
-
-        sb_lay.addStretch(1)
-
-        # Экономика & Импакт
-        nw10_col = "#56e37a" if (m.nw_lead_10m or 0) >= 0 else "#ff7b7b"
-        nwend_col = "#56e37a" if (m.nw_lead_end or 0) >= 0 else "#ff7b7b"
-        imp_col = "#56e37a" if m.avg_imp >= 0 else "#ff7b7b"
-        econ_lbl = QLabel(
-            f"<span style='color:#8798b0;'>NW 10м:</span> <span style='color:{nw10_col}; font-weight:700;'>{_fmt_signed_k(m.nw_lead_10m)}</span>"
-            f" &nbsp;·&nbsp; "
-            f"<span style='color:#8798b0;'>Итог:</span> <span style='color:{nwend_col}; font-weight:700;'>{_fmt_signed_k(m.nw_lead_end)}</span>"
-            f" &nbsp;·&nbsp; "
-            f"<span style='color:#8798b0;'>IMP:</span> <span style='color:{imp_col}; font-weight:700;'>{m.avg_imp:+.1f}</span>"
-        )
-        econ_lbl.setTextFormat(Qt.TextFormat.RichText)
-        econ_lbl.setStyleSheet("border: none; font-size: 12px;")
-        sb_lay.addWidget(econ_lbl)
-        self.latest_match_layout.addWidget(stats_bar)
-
-        # Карточки наших игроков в этом матче
-        our_players = m.players[:5]
-        if our_players:
-            p_row = QHBoxLayout()
-            p_row.setSpacing(8)
-            for p in our_players:
-                pc = QFrame()
-                pc.setObjectName("ItemChip")
-                pl = QVBoxLayout(pc)
-                pl.setContentsMargins(8, 6, 8, 6)
-                pl.setSpacing(4)
-
-                top_p = QHBoxLayout()
-                top_p.setSpacing(6)
-                hpath = self.icons.assets.get_hero_icon_path(p.hero_internal_name)
-                hpm = QPixmap(str(hpath)) if hpath else QPixmap()
-                himg = QLabel()
-                himg.setFixedSize(40, 23)
-                himg.setPixmap(_rounded_pixmap(hpm, 40, 23, radius=4))
-                top_p.addWidget(himg)
-
-                pname = p.alias_name or p.persona_name or str(p.steam_account_id)
-                if len(pname) > 13:
-                    pname = pname[:12] + "…"
-                nl = QLabel(pname)
-                nl.setStyleSheet("font-size: 12px; font-weight: 700; color: #f0f4f8;")
-                top_p.addWidget(nl, 1)
-
-                if p.award:
-                    aw_pm = draw_award_badge_pixmap(p.award, size=18)
-                    if not aw_pm.isNull():
-                        aw_lbl = QLabel()
-                        aw_lbl.setFixedSize(18, 18)
-                        aw_lbl.setPixmap(aw_pm)
-                        aw_lbl.setToolTip(p.award)
-                        top_p.addWidget(aw_lbl)
-                pl.addLayout(top_p)
-
-                kda_row = QHBoxLayout()
-                kda_row.setSpacing(6)
-                kda_lbl = QLabel(f"{p.kills}/{p.deaths}/{p.assists}")
-                kda_lbl.setStyleSheet("color: #e2e8f0; font-size: 11.5px; font-weight: 600;")
-                p_imp_col = "#56e37a" if p.imp > 0 else ("#ff7b7b" if p.imp < 0 else "#94a3b8")
-                imp_pill = QLabel(f"IMP {p.imp:+d}")
-                imp_pill.setStyleSheet(f"color: {p_imp_col}; font-size: 11px; font-weight: 700;")
-                kda_row.addWidget(kda_lbl)
-                kda_row.addStretch(1)
-                kda_row.addWidget(imp_pill)
-                pl.addLayout(kda_row)
-
-                nw_k = f"{p.networth / 1000.0:.1f}k" if p.networth >= 1000 else str(p.networth)
-                sub_p = QLabel(f"{p.hero_name} · NW {nw_k} · {p.last_hits}/{p.denies}")
-                sub_p.setStyleSheet("color: #8798b0; font-size: 10.5px;")
-                pl.addWidget(sub_p)
-
-                p_row.addWidget(pc, 1)
-            self.latest_match_layout.addLayout(p_row)
-        self.latest_match_layout.addStretch(1)
-
-        # ==================================================================
-        # ПРАВАЯ ЧАСТЬ: Когорта последних до 10 матчей команды
-        # ==================================================================
-        cohort = matches[:10]
         n = len(cohort)
         wins = sum(1 for x in cohort if x.is_victory)
         losses = n - wins
@@ -985,37 +992,20 @@ class OverviewPage(QWidget):
         else:
             self.patch_card.set_data("Нет данных", "Нажмите «Обновить»")
 
-        # 2. Король 7k+ меты (из 5-колоночной витрины; если пусто — фоллбэк на общую мету)
-        role_meta = self.db.get_overview_role_meta(game_mode=game_mode, limit_per_role=5)
-        if not any(role_meta.values()) and game_mode != "ALL_PICK_RANKED":
-            role_meta = self.db.get_overview_role_meta(game_mode="ALL_PICK_RANKED", limit_per_role=5)
+        # 2 & 3. Матчи команды: строгий фильтр 5-стака для «Последнего матча» + KPI «Винрейт 5-стака»
+        all_matches = self.db.get_team_matches(limit=80)
+        five_stack_matches = [m for m in all_matches if len(m.players) >= 5]
 
-        all_role_entries = [e for lst in role_meta.values() for e in lst]
-        role_name_by_pos = {pid: title for pid, title, _ in OVERVIEW_ROLES}
-        if all_role_entries:
-            best = max(all_role_entries, key=lambda e: (e.rating, e.win_rate, e.match_count))
-            r_title = role_name_by_pos.get(best.position_id, "")
-            self.leader_card.set_data(
-                best.hero_name,
-                f"{r_title} · Рейтинг {best.rating}/100 · WR {best.win_rate:.1f}%",
-                value_color="#56e37a",
+        if five_stack_matches:
+            w5 = sum(1 for m in five_stack_matches if m.is_victory)
+            n5 = len(five_stack_matches)
+            wr5 = w5 / n5 * 100.0
+            self.stack5_card.set_data(
+                f"{wr5:.1f}%",
+                f"5 игроков: {w5}В – {n5 - w5}П ({n5} игр)",
+                value_color="#56e37a" if wr5 >= 50.0 else "#ff7b7b",
             )
-        else:
-            all_meta = self.db.get_meta_stats(game_mode=game_mode, bracket_id="ALL", position_id="ALL")
-            if all_meta:
-                top1 = all_meta[0]
-                self.leader_card.set_data(
-                    top1.hero_name,
-                    f"WR {top1.win_rate:.2f}% · {top1.match_count:,} игр ({mode_label})".replace(",", " "),
-                    value_color="#56e37a",
-                )
-            else:
-                self.leader_card.set_data("Нет данных", "Нажмите «Обновить 7k+»")
-
-        # 3. Матчи команды -> KPI + блок последнего матча и когорты
-        matches = self.db.get_team_matches(limit=10)
-        if matches:
-            lm = matches[0]
+            lm = five_stack_matches[0]
             res_word = "Победа" if lm.is_victory else "Поражение"
             self.last_match_kpi_card.set_data(
                 f"{res_word} · {_fmt_duration(lm.duration_seconds)}",
@@ -1023,7 +1013,8 @@ class OverviewPage(QWidget):
                 value_color="#56e37a" if lm.is_victory else "#ff7b7b",
             )
         else:
-            self.last_match_kpi_card.set_data("Нет матчей", "Обновите вкладку «Матчи»")
+            self.stack5_card.set_data("Нет 5-стака", "Сыграйте и обновите «Матчи»")
+            self.last_match_kpi_card.set_data("Нет 5-стака", "Показываются только игры впятером")
 
         # 4. Средний рейтинг команды + Форма команды KPI
         summaries = self.db.get_team_summaries(game_mode=game_mode)
@@ -1050,8 +1041,8 @@ class OverviewPage(QWidget):
         # 5. Рендер 5-колоночной витрины 7k+ меты
         self._render_role_meta_grid()
 
-        # 6. Рендер последнего матча и когорты
-        self._render_latest_match_and_cohort(matches)
+        # 6. Рендер последнего матча 5-стака и «Последних игр»
+        self._render_latest_match_and_cohort(five_stack_matches, all_matches)
 
         # 7. Нижняя полоса команды (Керри, Мидер, Оффлейн, Саппорт, Саппорт)
         self.team_box_title.setText(f"Ваша команда — {mode_label}")

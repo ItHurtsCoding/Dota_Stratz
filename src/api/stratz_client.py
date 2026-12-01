@@ -518,6 +518,44 @@ class StratzClient:
         """
         return self.execute_query(query)
 
+    def fetch_match_deep_stats(self, match_id: int) -> StratzCallResult:
+        """
+        1 ОДИН запрос -> глубокий разбор конкретного матча:
+        CS@10м, стаки, варды/деварды, тайминги покупок предметов и поминутный IMP.
+        """
+        mid = int(match_id)
+        query = f"""
+        query MatchDeepStats {{
+          match(id: {mid}) {{
+            id
+            players {{
+              steamAccountId
+              heroId
+              position
+              heroHealing
+              stats {{
+                campStack
+                lastHitsPerMinute
+                impPerMinute
+                wards {{
+                  time
+                  type
+                }}
+                wardDestruction {{
+                  time
+                  isWard
+                }}
+                itemPurchases {{
+                  itemId
+                  time
+                }}
+              }}
+            }}
+          }}
+        }}
+        """
+        return self.execute_query(query)
+
     def fetch_constants(self) -> StratzCallResult:
         """Резервный запрос констант (герои + патчи), если Valve Datafeed недоступен."""
         query = """

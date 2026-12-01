@@ -8,7 +8,7 @@ from pathlib import Path
 from dotenv import load_dotenv, set_key
 
 # Версия приложения (с каждым новым изменением +0.0.1; после 1.0.10 -> 1.1.0)
-APP_VERSION = "1.0.10"
+APP_VERSION = "1.1.0"
 
 # Корневая директория проекта (E:\stratz)
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -276,6 +276,16 @@ def save_stratz_token(token: str) -> None:
         )
     set_key(str(ENV_PATH), "STRATZ_API_TOKEN", token)
     os.environ["STRATZ_API_TOKEN"] = token
+
+
+def save_env_setting(key: str, value: str) -> None:
+    if not ENV_PATH.exists():
+        ENV_PATH.write_text(
+            "STRATZ_API_TOKEN=\nAUTO_SYNC_ON_STARTUP=true\nCACHE_TTL_MINUTES=60\n",
+            encoding="utf-8",
+        )
+    set_key(str(ENV_PATH), key, value)
+    os.environ[key] = value
 
 
 def get_auto_sync_on_startup() -> bool:
