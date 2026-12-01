@@ -332,6 +332,7 @@ class DraftSimulatorPage(QWidget):
         # ------------------------------------------------------------------
         self.result_host = QWidget()
         self.result_host.setStyleSheet("background: transparent;")
+        self.result_host.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
         self.result_layout = QVBoxLayout(self.result_host)
         self.result_layout.setContentsMargins(0, 0, 0, 0)
         self.result_layout.setSpacing(12)
@@ -487,6 +488,7 @@ class DraftSimulatorPage(QWidget):
         # ==================================================================
         verdict_card = QFrame()
         verdict_card.setObjectName("Card")
+        verdict_card.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
         v_row = QHBoxLayout(verdict_card)
         v_row.setContentsMargins(16, 14, 16, 14)
         v_row.setSpacing(18)
@@ -613,6 +615,7 @@ class DraftSimulatorPage(QWidget):
         # ==================================================================
         counters_card = QFrame()
         counters_card.setObjectName("Card")
+        counters_card.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
         c_lay = QVBoxLayout(counters_card)
         c_lay.setContentsMargins(16, 12, 16, 14)
         c_lay.setSpacing(8)
@@ -630,6 +633,7 @@ class DraftSimulatorPage(QWidget):
         for rep in ev.pick_reports:
             row_box = QFrame()
             row_box.setObjectName("ItemChip")
+            row_box.setMinimumHeight(44)
             rl = QHBoxLayout(row_box)
             rl.setContentsMargins(10, 6, 10, 6)
             rl.setSpacing(10)
@@ -698,3 +702,6 @@ class DraftSimulatorPage(QWidget):
             c_lay.addWidget(row_box)
 
         self.result_layout.addWidget(counters_card)
+        self.result_host.adjustSize()
+        if self.scroll.widget() is not None:
+            self.scroll.widget().adjustSize()
