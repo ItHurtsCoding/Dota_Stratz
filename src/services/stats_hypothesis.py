@@ -54,6 +54,7 @@ def benjamini_hochberg_fdr(p_values: list[float]) -> list[float]:
     if m == 0:
         return []
     p_arr = np.asarray(p_values, dtype=float)
+    p_arr = np.where(np.isfinite(p_arr), np.clip(p_arr, 0.0, 1.0), 1.0)
     order = np.argsort(p_arr)
     sorted_p = p_arr[order]
     ranks = np.arange(1, m + 1, dtype=float)
@@ -190,11 +191,15 @@ def run_team_hypothesis_tests(matches: list[TeamMatch]) -> TeamHypothesisReport:
         v_loss = [f[key] for f in feats if (not f["win"]) and f[key] is not None]
         if len(v_win) < 3 or len(v_loss) < 3:
             continue
-        res = mannwhitneyu(v_win, v_loss, alternative="two-sided")
-        u_stat = float(res.statistic)
-        p_val = float(res.pvalue)
-        # Rank-biserial correlation r in [-1, 1]: >0 означает выше в победах, <0 — выше в поражениях
-        r_rb = (2.0 * u_stat) / (len(v_win) * len(v_loss)) - 1.0
+        if len(set(v_win + v_loss)) < 2:
+            p_val = 1.0
+            r_rb = 0.0
+        else:
+            res = mannwhitneyu(v_win, v_loss, alternative="two-sided")
+            u_stat = float(res.statistic)
+            p_val = float(res.pvalue) if np.isfinite(res.pvalue) else 1.0
+            # Rank-biserial correlation r in [-1, 1]: >0 означает выше в победах, <0 — выше в поражениях
+            r_rb = (2.0 * u_stat) / (len(v_win) * len(v_loss)) - 1.0
         med_w = float(np.median(v_win))
         med_l = float(np.median(v_loss))
         raw_rows.append(
