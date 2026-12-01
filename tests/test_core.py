@@ -536,6 +536,7 @@ def test_gui_headless_smoke(tmp_path: Path) -> None:
     assert win.matches_page.table.rowCount() == 1
 
     # Проверяем, что выпадающий список героев на вкладке «Команда» открывается с самого верха
+    # и что поиск героя фильтрует комбобокс и пул в «Команде» и «Draft Simulator 9000»
     win._switch_page(2)
     win.team_page.hero_combo.setCurrentIndex(win.team_page.hero_combo.count() - 1)
     win.team_page.hero_combo.showPopup()
@@ -543,6 +544,19 @@ def test_gui_headless_smoke(tmp_path: Path) -> None:
     sb = win.team_page.hero_combo.view().verticalScrollBar()
     assert sb is None or sb.value() == sb.minimum()
     win.team_page.hero_combo.hidePopup()
+
+    win.team_page.hero_search_input.setText("kez")
+    assert win.team_page.hero_combo.count() == 1
+    assert win.team_page.hero_combo.currentData() == 145
+    win.team_page.hero_search_input.clear()
+
+    win._switch_page(5)
+    slot1 = win.draft_page._cards[1]
+    slot1.search_input.setText("muerta")
+    assert slot1.hero_combo.count() == 1
+    slot1._on_search_enter()
+    assert slot1.current_hero_id() == 138
+    assert slot1.search_input.text() == ""
 
     # Переключение всех 7 вкладок и режимов не ломает UI
     for idx in range(7):

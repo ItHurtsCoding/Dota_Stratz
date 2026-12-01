@@ -322,6 +322,8 @@ class TeamPage(QWidget):
         self._selected_steam_id: int | None = None
         self._cards: dict[int, PlayerProfileCard] = {}
         self._heroes_loaded_in_combo = False
+        self._all_heroes_cache = []
+        self._current_selected_hero_id = 0
         self._build_ui()
 
     def _build_ui(self) -> None:
@@ -374,19 +376,27 @@ class TeamPage(QWidget):
         self.picker_lbl = QLabel("Выберите игрока выше")
         self.picker_lbl.setObjectName("SectionTitle")
 
+        self.hero_search_input = QLineEdit()
+        self.hero_search_input.setPlaceholderText("Поиск героя...")
+        self.hero_search_input.setClearButtonEnabled(True)
+        self.hero_search_input.setFixedWidth(185)
+        self.hero_search_input.textChanged.connect(self._on_hero_search_changed)
+        self.hero_search_input.returnPressed.connect(self._on_hero_search_enter)
+
         self.hero_combo = TopStartComboBox()
-        self.hero_combo.setMinimumWidth(240)
+        self.hero_combo.setMinimumWidth(220)
         self.hero_combo.setIconSize(HERO_ICON_SIZE)
-        self.hero_combo.currentIndexChanged.connect(self._on_combo_hero_changed)
+        self.hero_combo.activated.connect(self._on_combo_hero_changed)
 
         self.clear_pick_btn = QPushButton("Сбросить пик")
         self.clear_pick_btn.setObjectName("GhostButton")
         self.clear_pick_btn.clicked.connect(self._clear_selected_hero)
 
-        hint_lbl = QLabel("или дважды кликните по герою в пуле ниже")
+        hint_lbl = QLabel("Enter — выбрать · или 2× клик в пуле ниже")
         hint_lbl.setObjectName("MutedLabel")
 
         p_lay.addWidget(self.picker_lbl)
+        p_lay.addWidget(self.hero_search_input)
         p_lay.addWidget(self.hero_combo)
         p_lay.addWidget(self.clear_pick_btn)
         p_lay.addStretch(1)
@@ -423,17 +433,54 @@ class TeamPage(QWidget):
         self.heroes_table.cellDoubleClicked.connect(self._on_pool_hero_double_clicked)
         root.addWidget(self.heroes_table, 1)
 
-    def _populate_hero_combo(self) -> None:
-        heroes = self.db.get_heroes()
-        if not heroes:
+    def _populate_hero_combo(self, filter_text: str = "") -> None:
+        if not self._all_heroes_cache:
+            self._all_heroes_cache = sorted(self.db.get_heroes(), key=lambda x: x.label.lower())
+        if not self._all_heroes_cache:
             return
+        q = filter_text.strip().lower()
+        filtered = [
+            h
+            for h in self._all_heroes_cache
+            if not q or q in h.label.lower() or q in h.name.lower() or q in (h.ru_name or "").lower()
+        ]
         self.hero_combo.blockSignals(True)
         self.hero_combo.clear()
-        self.hero_combo.addItem("— Не выбран —", 0)
-        for h in sorted(heroes, key=lambda x: x.label.lower()):
+        if not q:
+            self.hero_combo.addItem("— Не выбран —", 0)
+        for h in filtered:
             self.hero_combo.addItem(self.icons.hero_icon(h.name), h.label, h.hero_id)
+        if not q:
+            idx = self.hero_combo.findData(self._current_selected_hero_id)
+            self.hero_combo.setCurrentIndex(idx if idx >= 0 else 0)
+        elif self.hero_combo.count() > 0:
+            self.hero_combo.setCurrentIndex(0)
         self.hero_combo.blockSignals(False)
         self._heroes_loaded_in_combo = True
+
+    def _apply_pool_table_filter(self, filter_text: str) -> None:
+        q = filter_text.strip().lower()
+        for r in range(self.heroes_table.rowCount()):
+            item = self.heroes_table.item(r, 0)
+            visible = (not q) or (item is not None and q in item.text().lower())
+            self.heroes_table.setRowHidden(r, not visible)
+
+    def _on_hero_search_changed(self, text: str) -> None:
+        self._populate_hero_combo(text)
+        self._apply_pool_table_filter(text)
+
+    def _on_hero_search_enter(self) -> None:
+        if not self._selected_steam_id or self.hero_combo.count() == 0:
+            return
+        hid = int(self.hero_combo.currentData() or 0)
+        if hid > 0:
+            self.db.set_team_member_hero(self._selected_steam_id, hid)
+            self.hero_search_input.blockSignals(True)
+            self.hero_search_input.clear()
+            self.hero_search_input.blockSignals(False)
+            self._populate_hero_combo("")
+            self.refresh_from_db(self._current_game_mode)
+            self.team_changed.emit()
 
     def _open_roster_dialog(self, slot: int = 1) -> None:
         dlg = TeamRosterDialog(self.db, prefill_slot=slot, parent=self)
@@ -453,6 +500,11 @@ class TeamPage(QWidget):
             return
         hero_id = int(self.hero_combo.currentData() or 0)
         self.db.set_team_member_hero(self._selected_steam_id, hero_id)
+        if self.hero_search_input.text():
+            self.hero_search_input.blockSignals(True)
+            self.hero_search_input.clear()
+            self.hero_search_input.blockSignals(False)
+            self._populate_hero_combo("")
         self.refresh_from_db(self._current_game_mode)
         self.team_changed.emit()
 
@@ -476,15 +528,18 @@ class TeamPage(QWidget):
             self.team_changed.emit()
 
     def _load_player_heroes(self, summary: PlayerModeSummary) -> None:
+        self._current_selected_hero_id = summary.selected_hero_id
         self.picker_lbl.setText(f"Герой для {summary.custom_name or summary.persona_name}:")
+        self.hero_search_input.setEnabled(True)
         self.hero_combo.setEnabled(True)
         self.clear_pick_btn.setEnabled(summary.selected_hero_id > 0)
 
-        # Синхронизируем комбобокс с выбранным героем игрока
-        self.hero_combo.blockSignals(True)
-        idx = self.hero_combo.findData(summary.selected_hero_id)
-        self.hero_combo.setCurrentIndex(idx if idx >= 0 else 0)
-        self.hero_combo.blockSignals(False)
+        # Синхронизируем комбобокс с выбранным героем игрока (если строка поиска пуста)
+        if not self.hero_search_input.text().strip():
+            self.hero_combo.blockSignals(True)
+            idx = self.hero_combo.findData(summary.selected_hero_id)
+            self.hero_combo.setCurrentIndex(idx if idx >= 0 else 0)
+            self.hero_combo.blockSignals(False)
 
         stats = self.db.get_player_hero_stats(summary.steam_account_id, self._current_game_mode, limit=120)
         self.heroes_table.setSortingEnabled(False)
@@ -527,6 +582,7 @@ class TeamPage(QWidget):
 
         self.heroes_table.setSortingEnabled(True)
         self.heroes_table.sortItems(1, Qt.SortOrder.DescendingOrder)
+        self._apply_pool_table_filter(self.hero_search_input.text())
 
     def refresh_from_db(self, game_mode: str) -> None:
         self._current_game_mode = game_mode
@@ -582,6 +638,7 @@ class TeamPage(QWidget):
             self._load_player_heroes(selected_summary)
         else:
             self.picker_lbl.setText("Добавьте игроков в состав")
+            self.hero_search_input.setEnabled(False)
             self.hero_combo.setEnabled(False)
             self.clear_pick_btn.setEnabled(False)
             self.heroes_table.setRowCount(0)

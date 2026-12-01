@@ -6,6 +6,7 @@ from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QProgressBar,
     QPushButton,
     QScrollArea,
@@ -63,6 +64,8 @@ class DraftSlotCard(QFrame):
         self.steam_account_id = 0
         self.player_name = f"Игрок {slot}"
         self.role_name, self.accent = DRAFT_ROLE_NAMES.get(slot, (f"Pos {slot}", "#94a3b8"))
+        self._all_heroes: list[Hero] = []
+        self._selected_hero_id = 0
         self.setObjectName("Card")
         self._build_ui()
 
@@ -102,10 +105,18 @@ class DraftSlotCard(QFrame):
         )
         lay.addWidget(self.portrait_lbl)
 
+        # Быстрый поиск героя для этого слота (Enter — выбрать первый найденный)
+        self.search_input = QLineEdit()
+        self.search_input.setPlaceholderText("Поиск героя...")
+        self.search_input.setClearButtonEnabled(True)
+        self.search_input.textChanged.connect(self._on_search_changed)
+        self.search_input.returnPressed.connect(self._on_search_enter)
+        lay.addWidget(self.search_input)
+
         # Выпадающий список героев (всегда открывается с самого верха!)
         self.hero_combo = TopStartComboBox()
         self.hero_combo.setIconSize(HERO_ICON_SIZE)
-        self.hero_combo.currentIndexChanged.connect(self._on_combo_changed)
+        self.hero_combo.activated.connect(self._on_combo_activated)
         lay.addWidget(self.hero_combo)
 
         # Мини-строка статистики (личный пул + мета)
@@ -115,15 +126,57 @@ class DraftSlotCard(QFrame):
         lay.addWidget(self.stats_lbl)
 
     def populate_heroes(self, heroes: list[Hero]) -> None:
-        prev_id = self.current_hero_id()
+        self._all_heroes = sorted(heroes, key=lambda x: x.label.lower())
+        self._rebuild_combo(self.search_input.text())
+
+    def _rebuild_combo(self, filter_text: str = "") -> None:
+        q = filter_text.strip().lower()
+        filtered = [
+            h
+            for h in self._all_heroes
+            if not q or q in h.label.lower() or q in h.name.lower() or q in (h.ru_name or "").lower()
+        ]
         self.hero_combo.blockSignals(True)
         self.hero_combo.clear()
-        self.hero_combo.addItem("— Выберите героя —", 0)
-        for h in sorted(heroes, key=lambda x: x.label.lower()):
+        if not q:
+            self.hero_combo.addItem("— Выберите героя —", 0)
+        for h in filtered:
             self.hero_combo.addItem(self.icons.hero_icon(h.name), h.label, h.hero_id)
-        idx = self.hero_combo.findData(prev_id) if prev_id > 0 else 0
-        self.hero_combo.setCurrentIndex(idx if idx >= 0 else 0)
+        if not q:
+            idx = self.hero_combo.findData(self._selected_hero_id) if self._selected_hero_id > 0 else 0
+            self.hero_combo.setCurrentIndex(idx if idx >= 0 else 0)
+        elif self.hero_combo.count() > 0:
+            self.hero_combo.setCurrentIndex(0)
         self.hero_combo.blockSignals(False)
+
+    def _on_search_changed(self, text: str) -> None:
+        self._rebuild_combo(text)
+
+    def _on_search_enter(self) -> None:
+        if self.hero_combo.count() == 0:
+            return
+        hid = int(self.hero_combo.currentData() or 0)
+        if hid > 0:
+            self._commit_hero_selection(hid)
+
+    def _on_combo_activated(self, _index: int) -> None:
+        hid = int(self.hero_combo.currentData() or 0)
+        self._commit_hero_selection(hid)
+
+    def _commit_hero_selection(self, hero_id: int) -> None:
+        self._selected_hero_id = int(hero_id)
+        if self.search_input.text():
+            self.search_input.blockSignals(True)
+            self.search_input.clear()
+            self.search_input.blockSignals(False)
+            self._rebuild_combo("")
+        else:
+            idx = self.hero_combo.findData(self._selected_hero_id)
+            self.hero_combo.blockSignals(True)
+            self.hero_combo.setCurrentIndex(idx if idx >= 0 else 0)
+            self.hero_combo.blockSignals(False)
+        self._update_portrait_only()
+        self.hero_changed.emit()
 
     def set_player_info(self, summary: PlayerModeSummary | None) -> None:
         if summary is None:
@@ -138,18 +191,21 @@ class DraftSlotCard(QFrame):
             self.player_lbl.setText(self.player_name)
 
     def current_hero_id(self) -> int:
-        return int(self.hero_combo.currentData() or 0)
+        return self._selected_hero_id
 
     def set_hero_id(self, hero_id: int) -> None:
-        idx = self.hero_combo.findData(int(hero_id))
-        self.hero_combo.blockSignals(True)
-        self.hero_combo.setCurrentIndex(idx if idx >= 0 else 0)
-        self.hero_combo.blockSignals(False)
+        self._selected_hero_id = int(hero_id)
+        if self.search_input.text():
+            self.search_input.blockSignals(True)
+            self.search_input.clear()
+            self.search_input.blockSignals(False)
+            self._rebuild_combo("")
+        else:
+            idx = self.hero_combo.findData(self._selected_hero_id)
+            self.hero_combo.blockSignals(True)
+            self.hero_combo.setCurrentIndex(idx if idx >= 0 else 0)
+            self.hero_combo.blockSignals(False)
         self._update_portrait_only()
-
-    def _on_combo_changed(self) -> None:
-        self._update_portrait_only()
-        self.hero_changed.emit()
 
     def _update_portrait_only(self) -> None:
         hid = self.current_hero_id()
