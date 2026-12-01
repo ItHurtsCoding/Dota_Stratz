@@ -21,6 +21,7 @@ class SyncWorker(QThread):
         position_id: str = "ALL",
         include_constants: bool = True,
         hero_id: int = 0,
+        hero_ids: list[int] | None = None,
         asset_manager: AssetManager | None = None,
     ) -> None:
         super().__init__()
@@ -31,6 +32,7 @@ class SyncWorker(QThread):
         self.position_id = position_id
         self.include_constants = include_constants
         self.hero_id = hero_id
+        self.hero_ids = hero_ids or []
         self.asset_manager = asset_manager
 
     def run(self) -> None:
@@ -64,6 +66,11 @@ class SyncWorker(QThread):
                 report = self.sync_service.sync_overview_role_meta(
                     game_mode=self.game_mode,
                     top_builds_per_role=5,
+                )
+            elif self.mode == "draft_matchups":
+                report = self.sync_service.sync_draft_matchups(
+                    hero_ids=self.hero_ids,
+                    bracket_basic=self.bracket_id or "DIVINE_IMMORTAL",
                 )
             elif self.mode == "assets":
                 assets = self.asset_manager or AssetManager()

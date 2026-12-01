@@ -263,6 +263,15 @@ class DatabaseManager:
 
                 CREATE INDEX IF NOT EXISTS idx_overview_role_meta
                     ON overview_role_meta (game_mode, position_id, rank_order);
+
+                CREATE TABLE IF NOT EXISTS hero_matchups (
+                    hero_id INTEGER NOT NULL,
+                    bracket_basic TEXT NOT NULL,
+                    with_json TEXT NOT NULL DEFAULT '[]',
+                    vs_json TEXT NOT NULL DEFAULT '[]',
+                    updated_at TEXT NOT NULL,
+                    PRIMARY KEY (hero_id, bracket_basic)
+                );
                 """
             )
             # Безопасная миграция team_members
@@ -1631,6 +1640,75 @@ class DatabaseManager:
                 )
             )
         return result
+
+    # ------------------------------------------------------------------
+    # Hero MatchUps Cache (Draft Simulator 9000: with / vs)
+    # ------------------------------------------------------------------
+    def save_hero_matchups(
+        self,
+        matchups_by_hero: dict[int, tuple[list[dict], list[dict]]],
+        bracket_basic: str = "DIVINE_IMMORTAL",
+    ) -> int:
+        if not matchups_by_hero:
+            return 0
+        now = utc_now_iso()
+        with self.connect() as conn:
+            conn.executemany(
+                """
+                INSERT INTO hero_matchups (hero_id, bracket_basic, with_json, vs_json, updated_at)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(hero_id, bracket_basic) DO UPDATE SET
+                    with_json = excluded.with_json,
+                    vs_json = excluded.vs_json,
+                    updated_at = excluded.updated_at
+                """,
+                [
+                    (
+                        int(hid),
+                        bracket_basic,
+                        json.dumps(with_list, ensure_ascii=False),
+                        json.dumps(vs_list, ensure_ascii=False),
+                        now,
+                    )
+                    for hid, (with_list, vs_list) in matchups_by_hero.items()
+                ],
+            )
+        return len(matchups_by_hero)
+
+    def get_hero_matchups(
+        self,
+        hero_ids: list[int],
+        bracket_basic: str = "DIVINE_IMMORTAL",
+    ) -> dict[int, dict[str, list[dict]]]:
+        clean_ids = sorted({int(h) for h in hero_ids if int(h) > 0})
+        if not clean_ids:
+            return {}
+        placeholders = ",".join("?" for _ in clean_ids)
+        with self.connect() as conn:
+            rows = conn.execute(
+                f"""
+                SELECT hero_id, with_json, vs_json, updated_at
+                FROM hero_matchups
+                WHERE bracket_basic = ? AND hero_id IN ({placeholders})
+                """,
+                [bracket_basic, *clean_ids],
+            ).fetchall()
+
+        out: dict[int, dict[str, list[dict]]] = {}
+        for r in rows:
+            try:
+                w = json.loads(r["with_json"] or "[]")
+            except Exception:
+                w = []
+            try:
+                v = json.loads(r["vs_json"] or "[]")
+            except Exception:
+                v = []
+            out[int(r["hero_id"])] = {
+                "with": w if isinstance(w, list) else [],
+                "vs": v if isinstance(v, list) else [],
+            }
+        return out
 
     # ------------------------------------------------------------------
     # API Usage & Token Quota Logging

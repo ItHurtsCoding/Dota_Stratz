@@ -1474,6 +1474,78 @@ class SyncService:
             meta_rows_updated=saved,
         )
 
+    def sync_draft_matchups(
+        self,
+        hero_ids: list[int],
+        bracket_basic: str = "DIVINE_IMMORTAL",
+        force: bool = False,
+    ) -> SyncReport:
+        """
+        Подтягивает синергии (with) и контрпики (vs) для выбранных 5 героев Draft Simulator 9000.
+        Экономит квоту: запрашивает только тех героев, которых еще нет в локальном кэше hero_matchups.
+        """
+        clean_ids = sorted({int(h) for h in hero_ids if int(h) > 0})
+        if not clean_ids:
+            return SyncReport(ok=True, message="Выберите хотя бы одного героя для анализа.", api_calls_made=0)
+
+        cached = {} if force else self.db.get_hero_matchups(clean_ids, bracket_basic=bracket_basic)
+        missing = [hid for hid in clean_ids if hid not in cached]
+        if not missing:
+            return SyncReport(
+                ok=True,
+                message=f"Синергии и контрпики всех {len(clean_ids)} героев уже в локальном кэше (0 запросов STRATZ).",
+                api_calls_made=0,
+            )
+
+        client = self._get_stratz_client()
+        op_name = f"heroStats.matchUp({len(missing)},{bracket_basic})"
+        try:
+            res = client.fetch_hero_matchups(missing, bracket_basic=bracket_basic, take=130)
+            self.db.log_api_call("STRATZ", op_name, res.status_code, res.duration_ms, cost_units=1)
+            self._save_rate_limit_headers(res.rate_limit_headers)
+        except StratzAuthError as exc:
+            self.db.log_api_call("STRATZ", op_name, 401, 0, cost_units=0, error_message=str(exc))
+            return SyncReport(ok=False, message=str(exc))
+        except (StratzError, Exception) as exc:
+            self.db.log_api_call("STRATZ", op_name, 500, 0, cost_units=0, error_message=str(exc))
+            return SyncReport(ok=False, message=f"Ошибка загрузки синергий STRATZ: {exc}")
+
+        raw_list = (res.data.get("heroStats") or {}).get("matchUp") or []
+        to_save: dict[int, tuple[list[dict], list[dict]]] = {}
+        for item in raw_list:
+            hid = int(item.get("heroId") or 0)
+            if hid <= 0:
+                continue
+            w_clean = [
+                {
+                    "hero_id": int(x.get("heroId2") or 0),
+                    "match_count": int(x.get("matchCount") or 0),
+                    "win_count": int(x.get("winCount") or 0),
+                    "synergy": round(float(x.get("synergy") or 0.0), 2),
+                }
+                for x in (item.get("with") or [])
+                if int(x.get("heroId2") or 0) > 0
+            ]
+            v_clean = [
+                {
+                    "hero_id": int(x.get("heroId2") or 0),
+                    "match_count": int(x.get("matchCount") or 0),
+                    "win_count": int(x.get("winCount") or 0),
+                    "synergy": round(float(x.get("synergy") or 0.0), 2),
+                }
+                for x in (item.get("vs") or [])
+                if int(x.get("heroId2") or 0) > 0
+            ]
+            to_save[hid] = (w_clean, v_clean)
+
+        saved = self.db.save_hero_matchups(to_save, bracket_basic=bracket_basic)
+        return SyncReport(
+            ok=True,
+            message=f"Загружены синергии и контрпики для {saved} героев (потрачен 1 запрос STRATZ).",
+            api_calls_made=1,
+            meta_rows_updated=saved,
+        )
+
     def sync_all(
         self,
         game_mode: str = "ALL_PICK_RANKED",

@@ -216,6 +216,26 @@ class FakeStratzClient:
             rate_limit_headers={},
         )
 
+    def fetch_hero_matchups(self, hero_ids, bracket_basic: str = "DIVINE_IMMORTAL", take: int = 130):
+        out = []
+        for hid in hero_ids:
+            out.append(
+                {
+                    "heroId": hid,
+                    "with": [{"heroId2": 145 if hid != 145 else 1, "matchCount": 400, "winCount": 228, "synergy": 2.4}],
+                    "vs": [
+                        {"heroId2": 138, "matchCount": 320, "winCount": 195, "synergy": 4.8},
+                        {"heroId2": 1, "matchCount": 280, "winCount": 160, "synergy": 3.1},
+                    ],
+                }
+            )
+        return StratzCallResult(
+            data={"heroStats": {"matchUp": out}},
+            status_code=200,
+            duration_ms=70,
+            rate_limit_headers={},
+        )
+
 
 def test_normalize_steam_id32() -> None:
     assert normalize_steam_id32("123456789") == 123456789
@@ -395,6 +415,33 @@ def test_extract_match_events() -> None:
     assert rax_ev["is_ours"] is False and "Казармы" in rax_ev["label"]
 
 
+def test_draft_simulator_evaluation(tmp_path: Path) -> None:
+    from src.services.draft_analyzer import DraftSlotInput, evaluate_team_draft
+
+    db = DatabaseManager(db_path=tmp_path / "draft.db")
+    service = SyncService(db=db, valve_client=FakeValveClient(), stratz_client=FakeStratzClient())
+    db.add_or_update_team_member(123456789, "Tester", "Pos 1 · Керри", slot=1)
+    service.sync_all(game_mode="ALL_PICK_RANKED")
+    # Догружаем синергии в кэш
+    mu_rep = service.sync_draft_matchups([1, 138, 145])
+    assert mu_rep.ok is True and mu_rep.api_calls_made == 1
+    # Повторный вызов берет из кэша (0 запросов)
+    mu_rep2 = service.sync_draft_matchups([1, 138, 145])
+    assert mu_rep2.api_calls_made == 0
+
+    heroes = {h.hero_id: h for h in db.get_heroes()}
+    slots = [
+        DraftSlotInput(1, "Керри", 123456789, "Богдан", heroes[1]),
+        DraftSlotInput(2, "Мидер", 0, "Артём", heroes[145]),
+        DraftSlotInput(3, "Оффлейн", 0, "Сергей", heroes[138]),
+    ]
+    ev = evaluate_team_draft(db, slots, game_mode="ALL_PICK_RANKED")
+    assert 5 <= ev.score <= 100
+    assert ev.verdict_level in ("good", "normal", "bad")
+    assert len(ev.pick_reports) == 3
+    assert ev.pick_reports[0].has_matchup_data is True
+
+
 def test_gui_headless_smoke(tmp_path: Path) -> None:
     os.environ["QT_QPA_PLATFORM"] = "offscreen"
     os.environ["AUTO_SYNC_ON_STARTUP"] = "false"
@@ -434,8 +481,8 @@ def test_gui_headless_smoke(tmp_path: Path) -> None:
     assert sb is None or sb.value() == sb.minimum()
     win.team_page.hero_combo.hidePopup()
 
-    # Переключение всех 6 вкладок и режимов не ломает UI
-    for idx in range(6):
+    # Переключение всех 7 вкладок и режимов не ломает UI
+    for idx in range(7):
         win._switch_page(idx)
     idx_sd = win.mode_combo.findData("SINGLE_DRAFT")
     win.mode_combo.setCurrentIndex(idx_sd)

@@ -1,0 +1,644 @@
+from __future__ import annotations
+
+from PySide6.QtCore import QRectF, Qt, Signal
+from PySide6.QtGui import QColor, QPainter, QPainterPath, QPixmap
+from PySide6.QtWidgets import (
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QProgressBar,
+    QPushButton,
+    QScrollArea,
+    QSizePolicy,
+    QVBoxLayout,
+    QWidget,
+)
+
+from src.database.db import DatabaseManager
+from src.models.domain import Hero, PlayerModeSummary
+from src.services.draft_analyzer import DraftEvaluation, DraftSlotInput, evaluate_team_draft
+from src.ui.icon_cache import HERO_ICON_SIZE, IconCache
+from src.ui.widgets import TopStartComboBox
+
+DRAFT_ROLE_NAMES: dict[int, tuple[str, str]] = {
+    1: ("Керри", "#60a5fa"),
+    2: ("Мидер", "#38bdf8"),
+    3: ("Оффлейн", "#f59e0b"),
+    4: ("Саппорт", "#f472b6"),
+    5: ("Саппорт", "#34d399"),
+}
+
+
+def _rounded_pixmap(src: QPixmap, w: int, h: int, radius: int = 6) -> QPixmap:
+    if src.isNull():
+        out = QPixmap(w, h)
+        out.fill(QColor("#141c27"))
+        return out
+    scaled = src.scaled(
+        w, h, Qt.AspectRatioMode.KeepAspectRatioByExpanding, Qt.TransformationMode.SmoothTransformation
+    )
+    out = QPixmap(w, h)
+    out.fill(Qt.GlobalColor.transparent)
+    p = QPainter(out)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    path = QPainterPath()
+    path.addRoundedRect(QRectF(0, 0, w, h), radius, radius)
+    p.setClipPath(path)
+    dx = (w - scaled.width()) // 2
+    dy = (h - scaled.height()) // 2
+    p.drawPixmap(dx, dy, scaled)
+    p.end()
+    return out
+
+
+class DraftSlotCard(QFrame):
+    """Карточка выбора героя для одного из 5 игроков команды в Draft Simulator 9000."""
+
+    hero_changed = Signal()
+
+    def __init__(self, slot: int, icons: IconCache) -> None:
+        super().__init__()
+        self.slot = slot
+        self.icons = icons
+        self.steam_account_id = 0
+        self.player_name = f"Игрок {slot}"
+        self.role_name, self.accent = DRAFT_ROLE_NAMES.get(slot, (f"Pos {slot}", "#94a3b8"))
+        self.setObjectName("Card")
+        self._build_ui()
+
+    def _build_ui(self) -> None:
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(10, 10, 10, 10)
+        lay.setSpacing(7)
+
+        # Шапка: аватар + роль + имя игрока
+        top = QHBoxLayout()
+        top.setSpacing(7)
+
+        self.avatar_lbl = QLabel()
+        self.avatar_lbl.setFixedSize(30, 30)
+        top.addWidget(self.avatar_lbl)
+
+        nm_col = QVBoxLayout()
+        nm_col.setSpacing(0)
+        self.role_lbl = QLabel(self.role_name)
+        self.role_lbl.setStyleSheet(
+            f"color: {self.accent}; font-size: 11px; font-weight: 800; letter-spacing: 0.4px;"
+        )
+        self.player_lbl = QLabel(self.player_name)
+        self.player_lbl.setStyleSheet("color: #f0f4f8; font-size: 13px; font-weight: 700;")
+        nm_col.addWidget(self.role_lbl)
+        nm_col.addWidget(self.player_lbl)
+        top.addLayout(nm_col, 1)
+        lay.addLayout(top)
+
+        # Портрет выбранного героя
+        self.portrait_lbl = QLabel("Выберите героя")
+        self.portrait_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.portrait_lbl.setFixedHeight(64)
+        self.portrait_lbl.setStyleSheet(
+            "background-color: #10161f; border: 1px dashed #2a394c; border-radius: 6px; "
+            "color: #64748b; font-size: 11px;"
+        )
+        lay.addWidget(self.portrait_lbl)
+
+        # Выпадающий список героев (всегда открывается с самого верха!)
+        self.hero_combo = TopStartComboBox()
+        self.hero_combo.setIconSize(HERO_ICON_SIZE)
+        self.hero_combo.currentIndexChanged.connect(self._on_combo_changed)
+        lay.addWidget(self.hero_combo)
+
+        # Мини-строка статистики (личный пул + мета)
+        self.stats_lbl = QLabel("—")
+        self.stats_lbl.setWordWrap(True)
+        self.stats_lbl.setStyleSheet("color: #8798b0; font-size: 11px;")
+        lay.addWidget(self.stats_lbl)
+
+    def populate_heroes(self, heroes: list[Hero]) -> None:
+        prev_id = self.current_hero_id()
+        self.hero_combo.blockSignals(True)
+        self.hero_combo.clear()
+        self.hero_combo.addItem("— Выберите героя —", 0)
+        for h in sorted(heroes, key=lambda x: x.label.lower()):
+            self.hero_combo.addItem(self.icons.hero_icon(h.name), h.label, h.hero_id)
+        idx = self.hero_combo.findData(prev_id) if prev_id > 0 else 0
+        self.hero_combo.setCurrentIndex(idx if idx >= 0 else 0)
+        self.hero_combo.blockSignals(False)
+
+    def set_player_info(self, summary: PlayerModeSummary | None) -> None:
+        if summary is None:
+            self.steam_account_id = 0
+            self.player_name = f"Игрок {self.slot}"
+            self.avatar_lbl.setPixmap(self.icons.avatar_pixmap(0, 30, radius=6))
+            self.player_lbl.setText(self.player_name)
+        else:
+            self.steam_account_id = summary.steam_account_id
+            self.player_name = summary.custom_name or summary.persona_name or f"Игрок {self.slot}"
+            self.avatar_lbl.setPixmap(self.icons.avatar_pixmap(summary.steam_account_id, 30, radius=6))
+            self.player_lbl.setText(self.player_name)
+
+    def current_hero_id(self) -> int:
+        return int(self.hero_combo.currentData() or 0)
+
+    def set_hero_id(self, hero_id: int) -> None:
+        idx = self.hero_combo.findData(int(hero_id))
+        self.hero_combo.blockSignals(True)
+        self.hero_combo.setCurrentIndex(idx if idx >= 0 else 0)
+        self.hero_combo.blockSignals(False)
+        self._update_portrait_only()
+
+    def _on_combo_changed(self) -> None:
+        self._update_portrait_only()
+        self.hero_changed.emit()
+
+    def _update_portrait_only(self) -> None:
+        hid = self.current_hero_id()
+        if hid <= 0:
+            self.portrait_lbl.clear()
+            self.portrait_lbl.setText("Выберите героя")
+            self.portrait_lbl.setStyleSheet(
+                "background-color: #10161f; border: 1px dashed #2a394c; border-radius: 6px; "
+                "color: #64748b; font-size: 11px;"
+            )
+            self.stats_lbl.setText("—")
+
+    def update_hero_visuals(
+        self,
+        hero: Hero | None,
+        personal_text: str = "",
+        meta_text: str = "",
+    ) -> None:
+        if hero is None:
+            self._update_portrait_only()
+            return
+        hpath = self.icons.assets.get_hero_icon_path(hero.name)
+        pm = QPixmap(str(hpath)) if hpath else QPixmap()
+        self.portrait_lbl.setText("")
+        self.portrait_lbl.setStyleSheet("border: 1px solid #2b3b50; border-radius: 6px; background: #10161f;")
+        self.portrait_lbl.setPixmap(_rounded_pixmap(pm, 150, 62, radius=5))
+        lines = [x for x in (personal_text, meta_text) if x]
+        self.stats_lbl.setText("\n".join(lines) if lines else "—")
+
+
+class DraftSimulatorPage(QWidget):
+    """
+    Вкладка «Draft Simulator 9000»:
+    1) Выбор 5 героев для каждого игрока нашей команды
+    2) Подробная оценка и объяснение драфта (главный вес — наши игроки и синергия 5 героев; меньший — мета)
+    3) 3–5 вражеских героев, против которых хорош каждый из наших героев (без лишних объяснений)
+    """
+
+    request_sync_draft_matchups = Signal(list)  # list[int] hero_ids
+
+    def __init__(self, db: DatabaseManager, icons: IconCache) -> None:
+        super().__init__()
+        self.db = db
+        self.icons = icons
+        self._current_game_mode = "ALL_PICK_RANKED"
+        self._heroes_by_id: dict[int, Hero] = {}
+        self._heroes_loaded = False
+        self._cards: dict[int, DraftSlotCard] = {}
+        self._last_evaluation: DraftEvaluation | None = None
+        self._build_ui()
+
+    def _build_ui(self) -> None:
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+
+        self.scroll = QScrollArea()
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        outer.addWidget(self.scroll)
+
+        content = QWidget()
+        root = QVBoxLayout(content)
+        root.setContentsMargins(18, 14, 18, 18)
+        root.setSpacing(14)
+        self.scroll.setWidget(content)
+
+        # ------------------------------------------------------------------
+        # Шапка + кнопки управления
+        # ------------------------------------------------------------------
+        top_row = QHBoxLayout()
+        top_row.setSpacing(10)
+
+        title_col = QVBoxLayout()
+        title_col.setSpacing(2)
+        title_lbl = QLabel("Draft Simulator 9000")
+        title_lbl.setStyleSheet(
+            "font-family: 'Exo 2', 'Manrope', sans-serif; font-size: 19px; font-weight: 800; color: #fb7185;"
+        )
+        sub_lbl = QLabel(
+            "Выберите 5 героев вашей команды: алгоритм оценит драфт по личному пулу игроков и синергии 5 героев "
+            "(главный фактор) + мете патча (второстепенно), а также покажет лучшие цели для каждого пика."
+        )
+        sub_lbl.setObjectName("MutedLabel")
+        sub_lbl.setWordWrap(True)
+        title_col.addWidget(title_lbl)
+        title_col.addWidget(sub_lbl)
+        top_row.addLayout(title_col, 1)
+
+        self.import_team_btn = QPushButton("Взять из «Команды»")
+        self.import_team_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.import_team_btn.clicked.connect(self._import_from_team_picks)
+
+        self.clear_btn = QPushButton("Очистить")
+        self.clear_btn.setObjectName("GhostButton")
+        self.clear_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.clear_btn.clicked.connect(self._clear_draft)
+
+        self.sync_matchups_btn = QPushButton("Загрузить синергии (1 запрос)")
+        self.sync_matchups_btn.setObjectName("PrimaryButton")
+        self.sync_matchups_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.sync_matchups_btn.clicked.connect(self._emit_sync_matchups)
+
+        top_row.addWidget(self.import_team_btn)
+        top_row.addWidget(self.clear_btn)
+        top_row.addWidget(self.sync_matchups_btn)
+        root.addLayout(top_row)
+
+        # ------------------------------------------------------------------
+        # 1. Пять карточек выбора героев для каждого игрока команды
+        # ------------------------------------------------------------------
+        slots_row = QHBoxLayout()
+        slots_row.setSpacing(10)
+        for slot in range(1, 6):
+            card = DraftSlotCard(slot, self.icons)
+            card.hero_changed.connect(self._recompute_draft)
+            self._cards[slot] = card
+            slots_row.addWidget(card, 1)
+        root.addLayout(slots_row)
+
+        # ------------------------------------------------------------------
+        # 2. Блок результата: Оценка драфта + Объяснение + Против кого хорош каждый герой
+        # ------------------------------------------------------------------
+        self.result_host = QWidget()
+        self.result_host.setStyleSheet("background: transparent;")
+        self.result_layout = QVBoxLayout(self.result_host)
+        self.result_layout.setContentsMargins(0, 0, 0, 0)
+        self.result_layout.setSpacing(12)
+        root.addWidget(self.result_host)
+        root.addStretch(1)
+
+    def set_busy(self, busy: bool) -> None:
+        self.sync_matchups_btn.setEnabled(not busy and len(self.selected_hero_ids()) > 0)
+
+    def selected_hero_ids(self) -> list[int]:
+        return [c.current_hero_id() for c in self._cards.values() if c.current_hero_id() > 0]
+
+    def _clear_draft(self) -> None:
+        for card in self._cards.values():
+            card.set_hero_id(0)
+        self._recompute_draft()
+
+    def _import_from_team_picks(self) -> None:
+        summaries = self.db.get_team_summaries(game_mode=self._current_game_mode)
+        by_slot = {s.slot: s for s in summaries if 1 <= s.slot <= 5}
+        for slot in range(1, 6):
+            s = by_slot.get(slot)
+            if not s:
+                continue
+            target_hid = s.selected_hero_id
+            if target_hid <= 0:
+                pool = self.db.get_player_hero_stats(s.steam_account_id, self._current_game_mode, limit=1)
+                if pool:
+                    target_hid = pool[0].hero_id
+            if target_hid > 0:
+                self._cards[slot].set_hero_id(target_hid)
+        self._recompute_draft()
+
+    def _emit_sync_matchups(self) -> None:
+        ids = self.selected_hero_ids()
+        if ids:
+            self.request_sync_draft_matchups.emit(ids)
+
+    @staticmethod
+    def _clear_layout(layout) -> None:
+        while layout.count():
+            item = layout.takeAt(0)
+            w = item.widget()
+            if w is not None:
+                w.hide()
+                w.setParent(None)
+                w.deleteLater()
+            elif item.layout() is not None:
+                DraftSimulatorPage._clear_layout(item.layout())
+
+    def refresh_from_db(self, game_mode: str = "ALL_PICK_RANKED") -> None:
+        self._current_game_mode = game_mode
+        heroes = self.db.get_heroes()
+        self._heroes_by_id = {h.hero_id: h for h in heroes}
+        if heroes and not self._heroes_loaded:
+            for card in self._cards.values():
+                card.populate_heroes(heroes)
+            self._heroes_loaded = True
+            # При первом открытии аккуратно подтягиваем уже выбранные пики из «Команды» (если есть)
+            summaries = self.db.get_team_summaries(game_mode=game_mode)
+            by_slot = {s.slot: s for s in summaries if 1 <= s.slot <= 5}
+            for slot in range(1, 6):
+                s = by_slot.get(slot)
+                if s and s.selected_hero_id > 0:
+                    self._cards[slot].set_hero_id(s.selected_hero_id)
+
+        # Обновляем имена и аватарки 5 игроков команды
+        summaries = self.db.get_team_summaries(game_mode=game_mode)
+        by_slot = {s.slot: s for s in summaries if 1 <= s.slot <= 5}
+        for slot in range(1, 6):
+            self._cards[slot].set_player_info(by_slot.get(slot))
+
+        self._recompute_draft()
+
+    def _recompute_draft(self) -> None:
+        self._clear_layout(self.result_layout)
+        slot_inputs: list[DraftSlotInput] = []
+
+        # Обновляем мини-статы на каждой карточке слота
+        for slot in range(1, 6):
+            card = self._cards[slot]
+            hid = card.current_hero_id()
+            hero = self._heroes_by_id.get(hid) if hid > 0 else None
+            if hero is None:
+                card.update_hero_visuals(None)
+                continue
+            slot_inputs.append(
+                DraftSlotInput(
+                    slot=slot,
+                    role_name=card.role_name,
+                    steam_account_id=card.steam_account_id,
+                    player_name=card.player_name,
+                    hero=hero,
+                )
+            )
+
+        self.sync_matchups_btn.setEnabled(len(slot_inputs) > 0)
+
+        # Запускаем оценку (даже если выбрано <5, чтобы показать личные статы на карточках)
+        ev: DraftEvaluation | None = None
+        if slot_inputs:
+            ev = evaluate_team_draft(
+                db=self.db,
+                slots=slot_inputs,
+                game_mode=self._current_game_mode,
+                bracket_basic="DIVINE_IMMORTAL",
+            )
+            rep_by_slot = {r.slot: r for r in ev.pick_reports}
+            for s in slot_inputs:
+                r = rep_by_slot.get(s.slot)
+                p_txt = (
+                    f"Личн: {r.personal_wr:.0f}% ({r.personal_matches} игр)"
+                    if (r and r.personal_wr is not None and r.personal_matches > 0)
+                    else "Личн: 0 игр в пуле"
+                )
+                m_txt = (
+                    f"Мета: {r.meta_wr:.1f}%" + (f" · Тир {r.meta_tier}" if r.meta_tier else "")
+                    if (r and r.meta_wr is not None)
+                    else ""
+                )
+                self._cards[s.slot].update_hero_visuals(s.hero, p_txt, m_txt)
+
+        if len(slot_inputs) < 5 or ev is None:
+            self._last_evaluation = None
+            placeholder = QFrame()
+            placeholder.setObjectName("Card")
+            pl = QVBoxLayout(placeholder)
+            pl.setContentsMargins(20, 26, 20, 26)
+            pl.setSpacing(6)
+            t1 = QLabel(f"Выбрано героев: {len(slot_inputs)} из 5")
+            t1.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            t1.setObjectName("SectionTitle")
+            t2 = QLabel(
+                "Выберите по одному герою для каждого игрока выше (или нажмите «Взять из «Команды»»), "
+                "чтобы Draft Simulator 9000 оценил ваш драфт и показал, против кого хорош каждый герой."
+            )
+            t2.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            t2.setObjectName("MutedLabel")
+            t2.setWordWrap(True)
+            pl.addWidget(t1)
+            pl.addWidget(t2)
+            self.result_layout.addWidget(placeholder)
+            return
+
+        self._last_evaluation = ev
+        if ev.missing_matchup_heroes:
+            self.sync_matchups_btn.setText(f"Загрузить синергии ({len(ev.missing_matchup_heroes)} гер. · 1 запрос)")
+        else:
+            self.sync_matchups_btn.setText("Синергии в кэше (OK)")
+
+        # ==================================================================
+        # Карточка 1: Вердикт + Шкалы весов + Подробное объяснение
+        # ==================================================================
+        verdict_card = QFrame()
+        verdict_card.setObjectName("Card")
+        v_row = QHBoxLayout(verdict_card)
+        v_row.setContentsMargins(16, 14, 16, 14)
+        v_row.setSpacing(18)
+
+        # Левая часть: Балл, вердикт, резюме и 3 шкалы
+        left_col = QVBoxLayout()
+        left_col.setSpacing(10)
+
+        badge_row = QHBoxLayout()
+        badge_row.setSpacing(10)
+        if ev.verdict_level == "good":
+            v_fg, v_bg, v_bd = "#56e37a", "#133624", "#256d46"
+        elif ev.verdict_level == "normal":
+            v_fg, v_bg, v_bd = "#f0b429", "#332810", "#7c5e17"
+        else:
+            v_fg, v_bg, v_bd = "#ff6b6b", "#3b171b", "#7d2c35"
+
+        score_lbl = QLabel(f"{ev.score}/100")
+        score_lbl.setStyleSheet(
+            f"font-family: 'Exo 2', sans-serif; font-size: 26px; font-weight: 800; color: {v_fg};"
+        )
+        verdict_pill = QLabel(ev.verdict_label)
+        verdict_pill.setStyleSheet(
+            f"background-color: {v_bg}; color: {v_fg}; border: 1px solid {v_bd}; "
+            f"border-radius: 6px; padding: 5px 12px; font-size: 13px; font-weight: 800;"
+        )
+        badge_row.addWidget(score_lbl)
+        badge_row.addWidget(verdict_pill)
+        badge_row.addStretch(1)
+        left_col.addLayout(badge_row)
+
+        sum_lbl = QLabel(ev.summary)
+        sum_lbl.setWordWrap(True)
+        sum_lbl.setStyleSheet("color: #dbe4f0; font-size: 12.5px; line-height: 1.4;")
+        left_col.addWidget(sum_lbl)
+
+        # 3 шкалы факторов
+        for bar_title, bar_val, bar_col in (
+            ("Личный пул наших игроков (вес 35%)", ev.players_score, "#56e37a"),
+            ("Синергия и баланс 5 героев (вес 40%)", ev.synergy_score, "#58c4dc"),
+            ("Сила в текущей мете (второстеп. · вес 25%)", ev.meta_score, "#c084fc"),
+        ):
+            b_hdr = QHBoxLayout()
+            tl = QLabel(bar_title)
+            tl.setStyleSheet("color: #94a3b8; font-size: 11px; font-weight: 600;")
+            vl = QLabel(f"{bar_val}/100")
+            vl.setStyleSheet(f"color: {bar_col}; font-size: 11px; font-weight: 700;")
+            b_hdr.addWidget(tl)
+            b_hdr.addStretch(1)
+            b_hdr.addWidget(vl)
+            left_col.addLayout(b_hdr)
+
+            pb = QProgressBar()
+            pb.setRange(0, 100)
+            pb.setValue(bar_val)
+            pb.setTextVisible(False)
+            pb.setFixedHeight(7)
+            pb.setStyleSheet(
+                f"QProgressBar {{ background-color: #10161f; border: 1px solid #202c3d; border-radius: 3px; }}"
+                f"QProgressBar::chunk {{ background-color: {bar_col}; border-radius: 3px; }}"
+            )
+            left_col.addWidget(pb)
+
+        left_col.addStretch(1)
+
+        # Правая часть: Объяснение (Плюсы / Риски / Мета)
+        right_col = QVBoxLayout()
+        right_col.setSpacing(8)
+
+        exp_title = QLabel("Почему драфт оценён именно так")
+        exp_title.setObjectName("SectionTitle")
+        right_col.addWidget(exp_title)
+
+        if ev.pros:
+            p_hdr = QLabel("Сильные стороны (наши герои и игроки)")
+            p_hdr.setStyleSheet("color: #56e37a; font-size: 11.5px; font-weight: 700;")
+            right_col.addWidget(p_hdr)
+            for item in ev.pros:
+                lbl = QLabel(f"+  {item}")
+                lbl.setWordWrap(True)
+                lbl.setStyleSheet("color: #e2e8f0; font-size: 12px;")
+                right_col.addWidget(lbl)
+
+        if ev.cons:
+            c_hdr = QLabel("Риски и слабые места")
+            c_hdr.setStyleSheet("color: #ff7b7b; font-size: 11.5px; font-weight: 700; margin-top: 4px;")
+            right_col.addWidget(c_hdr)
+            for item in ev.cons:
+                lbl = QLabel(f"−  {item}")
+                lbl.setWordWrap(True)
+                lbl.setStyleSheet("color: #f1d4d7; font-size: 12px;")
+                right_col.addWidget(lbl)
+
+        if ev.meta_notes:
+            m_hdr = QLabel("Мета патча (второстепенный фактор)")
+            m_hdr.setStyleSheet("color: #c084fc; font-size: 11.5px; font-weight: 700; margin-top: 4px;")
+            right_col.addWidget(m_hdr)
+            for item in ev.meta_notes:
+                lbl = QLabel(f"•  {item}")
+                lbl.setWordWrap(True)
+                lbl.setStyleSheet("color: #a8b7cc; font-size: 11.5px;")
+                right_col.addWidget(lbl)
+
+        if ev.missing_matchup_heroes:
+            hint = QLabel(
+                f"Для {len(ev.missing_matchup_heroes)} из 5 героев ещё не загружены данные синергий и контрпиков STRATZ. "
+                "Нажмите «Загрузить синергии» вверху (1 запрос) — появятся точные связки и список целей ниже."
+            )
+            hint.setWordWrap(True)
+            hint.setStyleSheet(
+                "background-color: #1f1b10; color: #f0b429; border: 1px solid #59471a; "
+                "border-radius: 6px; padding: 6px 9px; font-size: 11.5px;"
+            )
+            right_col.addWidget(hint)
+
+        right_col.addStretch(1)
+
+        v_row.addLayout(left_col, 10)
+        v_row.addLayout(right_col, 13)
+        self.result_layout.addWidget(verdict_card)
+
+        # ==================================================================
+        # Карточка 2: Против каких 3–5 героев хорош КАЖДЫЙ наш герой (без объяснений)
+        # ==================================================================
+        counters_card = QFrame()
+        counters_card.setObjectName("Card")
+        c_lay = QVBoxLayout(counters_card)
+        c_lay.setContentsMargins(16, 12, 16, 14)
+        c_lay.setSpacing(8)
+
+        c_hdr_row = QHBoxLayout()
+        c_title = QLabel("Против кого хорош каждый наш герой (Топ-5)")
+        c_title.setObjectName("SectionTitle")
+        c_sub = QLabel("Данные STRATZ 7k+ / Divine–Immortal")
+        c_sub.setObjectName("MutedLabel")
+        c_hdr_row.addWidget(c_title)
+        c_hdr_row.addStretch(1)
+        c_hdr_row.addWidget(c_sub)
+        c_lay.addLayout(c_hdr_row)
+
+        for rep in ev.pick_reports:
+            row_box = QFrame()
+            row_box.setObjectName("ItemChip")
+            rl = QHBoxLayout(row_box)
+            rl.setContentsMargins(10, 6, 10, 6)
+            rl.setSpacing(10)
+
+            # Слева — наш игрок и его герой
+            hpath = self.icons.assets.get_hero_icon_path(rep.hero_internal_name)
+            hpm = QPixmap(str(hpath)) if hpath else QPixmap()
+            our_img = QLabel()
+            our_img.setFixedSize(46, 26)
+            our_img.setPixmap(_rounded_pixmap(hpm, 46, 26, radius=4))
+            rl.addWidget(our_img)
+
+            our_col = QVBoxLayout()
+            our_col.setSpacing(0)
+            our_hero_lbl = QLabel(rep.hero_name)
+            our_hero_lbl.setStyleSheet("font-size: 12.5px; font-weight: 700; color: #f0f4f8;")
+            our_pl_lbl = QLabel(f"{rep.role_name} · {rep.player_name}")
+            our_pl_lbl.setStyleSheet("font-size: 10.5px; color: #8798b0;")
+            our_col.addWidget(our_hero_lbl)
+            our_col.addWidget(our_pl_lbl)
+            our_wrap = QWidget()
+            our_wrap.setStyleSheet("background: transparent;")
+            our_wrap.setFixedWidth(155)
+            our_wrap.setLayout(our_col)
+            rl.addWidget(our_wrap)
+
+            arrow = QLabel("хорош против →")
+            arrow.setStyleSheet("color: #64748b; font-size: 11px; font-weight: 600;")
+            arrow.setFixedWidth(96)
+            rl.addWidget(arrow)
+
+            # Справа — 5 чипов вражеских героев (только иконка + имя + +%)
+            if rep.good_against:
+                for target in rep.good_against[:5]:
+                    chip = QFrame()
+                    chip.setStyleSheet(
+                        "background-color: #161f2c; border: 1px solid #263549; border-radius: 6px;"
+                    )
+                    cl = QHBoxLayout(chip)
+                    cl.setContentsMargins(6, 4, 7, 4)
+                    cl.setSpacing(6)
+
+                    epath = self.icons.assets.get_hero_icon_path(target.hero_internal_name)
+                    epm = QPixmap(str(epath)) if epath else QPixmap()
+                    eimg = QLabel()
+                    eimg.setFixedSize(36, 21)
+                    eimg.setPixmap(_rounded_pixmap(epm, 36, 21, radius=3))
+                    eimg.setStyleSheet("border: none;")
+                    cl.addWidget(eimg)
+
+                    ename = target.hero_name if len(target.hero_name) <= 14 else target.hero_name[:13] + "…"
+                    elbl = QLabel(ename)
+                    elbl.setStyleSheet("border: none; color: #e2e8f0; font-size: 11.5px; font-weight: 600;")
+                    elbl.setToolTip(f"{target.hero_name} (перевес {target.synergy:+.1f}%)")
+                    cl.addWidget(elbl, 1)
+
+                    syn_lbl = QLabel(f"{target.synergy:+.1f}%")
+                    syn_lbl.setStyleSheet("border: none; color: #56e37a; font-size: 10.5px; font-weight: 700;")
+                    cl.addWidget(syn_lbl)
+                    rl.addWidget(chip, 1)
+            else:
+                no_lbl = QLabel("Нажмите «Загрузить синергии (1 запрос)», чтобы получить список из 5 героев")
+                no_lbl.setObjectName("MutedLabel")
+                rl.addWidget(no_lbl, 1)
+
+            c_lay.addWidget(row_box)
+
+        self.result_layout.addWidget(counters_card)

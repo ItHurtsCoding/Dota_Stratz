@@ -30,6 +30,7 @@ from src.services.sync_service import SyncService
 from src.ui.fonts import load_app_fonts
 from src.ui.icon_cache import IconCache
 from src.ui.pages.builds_page import BuildsPage
+from src.ui.pages.draft_simulator_page import DraftSimulatorPage
 from src.ui.pages.matches_page import MatchesPage
 from src.ui.pages.meta_page import MetaPage
 from src.ui.pages.overview_page import OverviewPage
@@ -130,31 +131,60 @@ class MainWindow(QMainWindow):
 
         sidebar = QFrame()
         sidebar.setObjectName("Sidebar")
-        sidebar.setFixedWidth(185)
+        sidebar.setFixedWidth(206)
         side_layout = QVBoxLayout(sidebar)
         side_layout.setContentsMargins(10, 14, 10, 12)
         side_layout.setSpacing(6)
 
+        def _make_nav_button(label: str, page_idx: int, text_color: str) -> QPushButton:
+            btn = QPushButton(label)
+            btn.setObjectName("NavButton")
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            # Цвет задается только тексту вкладки (и тонкой левой риске активной вкладки), фон остаётся тёмным
+            btn.setStyleSheet(
+                f"""
+                QPushButton#NavButton {{
+                    background-color: transparent;
+                    border: none;
+                    border-radius: 7px;
+                    text-align: left;
+                    padding: 10px 12px;
+                    font-size: 13px;
+                    font-weight: 600;
+                    color: {text_color};
+                }}
+                QPushButton#NavButton:hover {{
+                    background-color: #161f2b;
+                    color: {text_color};
+                }}
+                QPushButton#NavButton[active="true"] {{
+                    background-color: #1a2433;
+                    color: {text_color};
+                    font-weight: 700;
+                    border-left: 3px solid {text_color};
+                }}
+                """
+            )
+            btn.clicked.connect(lambda _checked=False, idx=page_idx: self._switch_page(idx))
+            return btn
+
         self.nav_buttons: list[QPushButton] = []
         main_nav = [
-            ("Обзор", 0),
-            ("Мета и билды", 1),
-            ("Команда", 2),
-            ("Матчи", 3),
-            ("Билды 7k+", 4),
+            ("Обзор", 0, "#f0b429"),
+            ("Мета и билды", 1, "#58c4dc"),
+            ("Команда", 2, "#56e37a"),
+            ("Матчи", 3, "#ff8b5c"),
+            ("Билды 7k+", 4, "#c084fc"),
+            ("Draft Simulator 9000", 5, "#fb7185"),
         ]
-        for text, page_idx in main_nav:
-            btn = QPushButton(text)
-            btn.setObjectName("NavButton")
-            btn.clicked.connect(lambda _checked=False, idx=page_idx: self._switch_page(idx))
+        for text, page_idx, accent_hex in main_nav:
+            btn = _make_nav_button(text, page_idx, accent_hex)
             side_layout.addWidget(btn)
             self.nav_buttons.append(btn)
 
         side_layout.addStretch(1)
 
-        settings_btn = QPushButton("Настройки")
-        settings_btn.setObjectName("NavButton")
-        settings_btn.clicked.connect(lambda _checked=False: self._switch_page(5))
+        settings_btn = _make_nav_button("Настройки", 6, "#94a3b8")
         side_layout.addWidget(settings_btn)
         self.nav_buttons.append(settings_btn)
 
@@ -172,6 +202,7 @@ class MainWindow(QMainWindow):
         self.team_page = TeamPage(self.db, self.icons)
         self.matches_page = MatchesPage(self.db, self.icons)
         self.builds_page = BuildsPage(self.db, self.icons)
+        self.draft_page = DraftSimulatorPage(self.db, self.icons)
         self.settings_page = SettingsPage(self.db, self.icons)
 
         self.overview_page.open_meta_requested.connect(self._open_meta_with_position)
@@ -186,6 +217,7 @@ class MainWindow(QMainWindow):
         self.matches_page.request_sync_matches.connect(self.trigger_team_matches_sync)
         self.matches_page.team_changed.connect(self._refresh_all_views)
         self.builds_page.request_sync_pro_build.connect(self.trigger_pro_build_sync)
+        self.draft_page.request_sync_draft_matchups.connect(self.trigger_draft_matchups_sync)
         self.settings_page.token_saved.connect(self._refresh_all_views)
         self.settings_page.request_download_assets.connect(self.trigger_assets_download)
 
@@ -194,6 +226,7 @@ class MainWindow(QMainWindow):
         self.stack.addWidget(self.team_page)
         self.stack.addWidget(self.matches_page)
         self.stack.addWidget(self.builds_page)
+        self.stack.addWidget(self.draft_page)
         self.stack.addWidget(self.settings_page)
 
         body.addWidget(self.stack, 1)
@@ -237,6 +270,7 @@ class MainWindow(QMainWindow):
         self.team_page.refresh_from_db(mode)
         self.matches_page.refresh_from_db(mode)
         self.builds_page.refresh_from_db(mode)
+        self.draft_page.refresh_from_db(mode)
         self.settings_page.refresh_from_db(mode)
 
         last_meta = self.db.get_meta("last_sync_meta", "")
@@ -258,6 +292,7 @@ class MainWindow(QMainWindow):
         self.team_page.sync_team_btn.setEnabled(not busy)
         self.matches_page.set_busy(busy)
         self.builds_page.set_busy(busy)
+        self.draft_page.set_busy(busy)
 
     def _open_meta_with_position(self, position_id: str) -> None:
         self._switch_page(1)
@@ -359,6 +394,16 @@ class MainWindow(QMainWindow):
             include_constants=False,
         )
         self._start_worker(worker, "Загрузка 7k+ меты по 5 ролям и компактных билдов (2 запроса STRATZ)...")
+
+    def trigger_draft_matchups_sync(self, hero_ids: list[int]) -> None:
+        worker = SyncWorker(
+            sync_service=self.sync_service,
+            mode="draft_matchups",
+            bracket_id="DIVINE_IMMORTAL",
+            hero_ids=hero_ids,
+            include_constants=False,
+        )
+        self._start_worker(worker, "Загрузка синергий и контрпиков для Draft Simulator 9000 (до 1 запроса STRATZ)...")
 
     def trigger_assets_download(self) -> None:
         worker = SyncWorker(

@@ -476,6 +476,48 @@ class StratzClient:
         """
         return self.execute_query(query)
 
+    def fetch_hero_matchups(
+        self,
+        hero_ids: list[int],
+        bracket_basic: str = "DIVINE_IMMORTAL",
+        take: int = 130,
+    ) -> StratzCallResult:
+        """
+        1 ОДИН batch GraphQL-запрос -> синергии (with) и лучшие контрпики (vs)
+        сразу для выбранных героев (до 5 героев драфта).
+        """
+        clean_ids = sorted({int(h) for h in hero_ids if int(h) > 0})
+        if not clean_ids:
+            return StratzCallResult(data={"heroStats": {"matchUp": []}}, status_code=200, duration_ms=0, rate_limit_headers={})
+
+        valid_basic = {"HERALD_GUARDIAN", "CRUSADER_ARCHON", "LEGEND_ANCIENT", "DIVINE_IMMORTAL", "ALL"}
+        b_basic = bracket_basic if bracket_basic in valid_basic else "DIVINE_IMMORTAL"
+        bracket_arg = "" if b_basic == "ALL" else f", bracketBasicIds: [{b_basic}]"
+        ids_literal = ", ".join(str(i) for i in clean_ids)
+
+        query = f"""
+        query DraftHeroMatchUps {{
+          heroStats {{
+            matchUp(heroIds: [{ids_literal}]{bracket_arg}, take: {int(take)}) {{
+              heroId
+              with {{
+                heroId2
+                matchCount
+                winCount
+                synergy
+              }}
+              vs {{
+                heroId2
+                matchCount
+                winCount
+                synergy
+              }}
+            }}
+          }}
+        }}
+        """
+        return self.execute_query(query)
+
     def fetch_constants(self) -> StratzCallResult:
         """Резервный запрос констант (герои + патчи), если Valve Datafeed недоступен."""
         query = """
