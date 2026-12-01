@@ -1,16 +1,44 @@
 from __future__ import annotations
 
-from PySide6.QtCore import QRect, Qt
+from PySide6.QtCore import QRect, QTimer, Qt
 from PySide6.QtGui import QColor, QFont, QPainter
 from PySide6.QtWidgets import (
+    QComboBox,
     QFrame,
     QLabel,
+    QListView,
     QStyle,
     QStyledItemDelegate,
     QStyleOptionViewItem,
     QTableWidgetItem,
     QVBoxLayout,
 )
+
+
+class TopStartComboBox(QComboBox):
+    """QComboBox, который при каждом открытии списка всегда прокручивается к самому началу (A -> Z)."""
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self.setView(QListView(self))
+        self.setMaxVisibleItems(16)
+
+    def _scroll_popup_to_top(self) -> None:
+        view = self.view()
+        if view is None:
+            return
+        if self.count() > 0:
+            first_idx = self.model().index(0, 0)
+            view.scrollTo(first_idx, view.ScrollHint.PositionAtTop)
+        view.scrollToTop()
+        sb = view.verticalScrollBar()
+        if sb is not None:
+            sb.setValue(sb.minimum())
+
+    def showPopup(self) -> None:
+        super().showPopup()
+        self._scroll_popup_to_top()
+        QTimer.singleShot(0, self._scroll_popup_to_top)
 
 
 class NumericTableItem(QTableWidgetItem):

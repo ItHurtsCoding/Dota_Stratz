@@ -174,8 +174,11 @@ class MainWindow(QMainWindow):
         self.builds_page = BuildsPage(self.db, self.icons)
         self.settings_page = SettingsPage(self.db, self.icons)
 
-        self.overview_page.open_meta_requested.connect(lambda: self._switch_page(1))
+        self.overview_page.open_meta_requested.connect(self._open_meta_with_position)
         self.overview_page.open_team_requested.connect(lambda: self._switch_page(2))
+        self.overview_page.open_match_requested.connect(self._open_match_details)
+        self.overview_page.open_pro_build_requested.connect(self._open_pro_build)
+        self.overview_page.request_sync_overview_meta.connect(self.trigger_overview_meta_sync)
         self.meta_page.request_sync_meta.connect(self.trigger_meta_sync)
         self.meta_page.request_sync_hero_items.connect(self.trigger_hero_items_sync)
         self.team_page.request_sync_team.connect(self.trigger_team_sync)
@@ -248,12 +251,28 @@ class MainWindow(QMainWindow):
 
     def _set_sync_busy(self, busy: bool) -> None:
         self.refresh_btn.setEnabled(not busy)
+        self.overview_page.set_busy(busy)
         self.settings_page.download_icons_btn.setEnabled(not busy)
         self.meta_page.sync_slice_btn.setEnabled(not busy)
         self.meta_page.sync_items_btn.setEnabled(not busy and self.meta_page.has_selected_hero())
         self.team_page.sync_team_btn.setEnabled(not busy)
         self.matches_page.set_busy(busy)
         self.builds_page.set_busy(busy)
+
+    def _open_meta_with_position(self, position_id: str) -> None:
+        self._switch_page(1)
+        if position_id:
+            self.meta_page.select_position(position_id)
+
+    def _open_match_details(self, match_id: int) -> None:
+        self._switch_page(3)
+        if match_id > 0:
+            self.matches_page.select_match(match_id)
+
+    def _open_pro_build(self, hero_id: int, position_id: str) -> None:
+        self._switch_page(4)
+        if hero_id > 0:
+            self.builds_page.select_hero_and_position(hero_id, position_id)
 
     def _start_worker(self, worker: SyncWorker, start_msg: str) -> None:
         if self._worker is not None and self._worker.isRunning():
@@ -331,6 +350,15 @@ class MainWindow(QMainWindow):
             include_constants=False,
         )
         self._start_worker(worker, f"Загрузка 7k+ билда (раскачка, предметы, таланты) — 1 запрос STRATZ...")
+
+    def trigger_overview_meta_sync(self) -> None:
+        worker = SyncWorker(
+            sync_service=self.sync_service,
+            mode="overview_meta",
+            game_mode=self.current_game_mode(),
+            include_constants=False,
+        )
+        self._start_worker(worker, "Загрузка 7k+ меты по 5 ролям и компактных билдов (2 запроса STRATZ)...")
 
     def trigger_assets_download(self) -> None:
         worker = SyncWorker(

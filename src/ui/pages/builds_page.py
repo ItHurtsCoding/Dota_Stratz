@@ -197,6 +197,26 @@ class BuildsPage(QWidget):
     def set_busy(self, busy: bool) -> None:
         self.load_btn.setEnabled(not busy and self.current_hero_id() > 0)
 
+    def select_hero_and_position(self, hero_id: int, position_id: str) -> None:
+        if self.search_hero_input.text():
+            self.search_hero_input.blockSignals(True)
+            self.search_hero_input.clear()
+            self.search_hero_input.blockSignals(False)
+            self._populate_hero_combo("")
+        elif self.hero_combo.count() == 0:
+            self._populate_hero_combo("")
+
+        if position_id in self.role_buttons:
+            self._current_position = position_id
+            self._update_role_pills_style()
+
+        idx = self.hero_combo.findData(hero_id)
+        if idx >= 0:
+            self.hero_combo.blockSignals(True)
+            self.hero_combo.setCurrentIndex(idx)
+            self.hero_combo.blockSignals(False)
+        self._render_from_db()
+
     def refresh_from_db(self, _game_mode: str = "") -> None:
         if self.hero_combo.count() == 0:
             self._all_heroes_cache = []

@@ -22,7 +22,7 @@ from src.config import GAME_MODES_BY_CODE, format_season_rank, normalize_steam_i
 from src.database.db import DatabaseManager
 from src.models.domain import PlayerModeSummary
 from src.ui.icon_cache import HERO_ICON_SIZE, IconCache
-from src.ui.widgets import NumericTableItem, WinRateBarDelegate
+from src.ui.widgets import NumericTableItem, TopStartComboBox, WinRateBarDelegate
 
 SLOT_TITLES: dict[int, str] = {
     1: "POS 1 · Керри",
@@ -374,7 +374,7 @@ class TeamPage(QWidget):
         self.picker_lbl = QLabel("Выберите игрока выше")
         self.picker_lbl.setObjectName("SectionTitle")
 
-        self.hero_combo = QComboBox()
+        self.hero_combo = TopStartComboBox()
         self.hero_combo.setMinimumWidth(240)
         self.hero_combo.setIconSize(HERO_ICON_SIZE)
         self.hero_combo.currentIndexChanged.connect(self._on_combo_hero_changed)

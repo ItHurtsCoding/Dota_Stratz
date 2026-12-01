@@ -22,6 +22,7 @@ from src.models.domain import (
     PatchInfo,
     PlayerHeroStat,
     PlayerModeSummary,
+    RoleMetaEntry,
     TeamMatch,
     TeamMatchPlayer,
     TeamMember,
@@ -239,6 +240,25 @@ class DatabaseManager:
                     updated_at TEXT NOT NULL,
                     PRIMARY KEY (hero_id, bracket_basic, position_id)
                 );
+
+                CREATE TABLE IF NOT EXISTS overview_role_meta (
+                    game_mode TEXT NOT NULL,
+                    position_id TEXT NOT NULL,
+                    rank_order INTEGER NOT NULL,
+                    hero_id INTEGER NOT NULL,
+                    match_count INTEGER NOT NULL DEFAULT 0,
+                    win_count INTEGER NOT NULL DEFAULT 0,
+                    win_rate REAL NOT NULL DEFAULT 0.0,
+                    rating INTEGER NOT NULL DEFAULT 50,
+                    tier TEXT NOT NULL DEFAULT 'B',
+                    build_items_json TEXT NOT NULL DEFAULT '[]',
+                    build_win_rate REAL,
+                    updated_at TEXT NOT NULL,
+                    PRIMARY KEY (game_mode, position_id, hero_id)
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_overview_role_meta
+                    ON overview_role_meta (game_mode, position_id, rank_order);
                 """
             )
             # Безопасная миграция team_members
@@ -1460,6 +1480,114 @@ class DatabaseManager:
             ],
             updated_at=str(row["updated_at"] or ""),
         )
+
+    # ------------------------------------------------------------------
+    # Overview 7k+ 5-Role Meta Cache
+    # ------------------------------------------------------------------
+    def replace_overview_role_meta(
+        self,
+        game_mode: str,
+        by_position: dict[str, list[RoleMetaEntry]],
+    ) -> int:
+        now = utc_now_iso()
+        total = 0
+        with self.connect() as conn:
+            conn.execute("DELETE FROM overview_role_meta WHERE game_mode = ?", (game_mode,))
+            for pos_id, entries in by_position.items():
+                rows_to_insert = []
+                for rank_idx, e in enumerate(entries, start=1):
+                    rows_to_insert.append(
+                        (
+                            game_mode,
+                            pos_id,
+                            rank_idx,
+                            e.hero_id,
+                            e.match_count,
+                            e.win_count,
+                            e.win_rate,
+                            e.rating,
+                            e.tier,
+                            json.dumps(e.build_items, ensure_ascii=False),
+                            e.build_win_rate,
+                            now,
+                        )
+                    )
+                conn.executemany(
+                    """
+                    INSERT INTO overview_role_meta (
+                        game_mode, position_id, rank_order, hero_id,
+                        match_count, win_count, win_rate, rating, tier,
+                        build_items_json, build_win_rate, updated_at
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    rows_to_insert,
+                )
+                total += len(rows_to_insert)
+        return total
+
+    def get_overview_role_meta(
+        self,
+        game_mode: str = "ALL_PICK_RANKED",
+        limit_per_role: int = 10,
+    ) -> dict[str, list[RoleMetaEntry]]:
+        result: dict[str, list[RoleMetaEntry]] = {
+            f"POSITION_{i}": [] for i in range(1, 6)
+        }
+        with self.connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT
+                    o.position_id,
+                    o.rank_order,
+                    o.hero_id,
+                    COALESCE(NULLIF(h.display_name, ''), NULLIF(h.ru_name, ''), 'Hero #' || o.hero_id) AS hero_name,
+                    COALESCE(h.name, '') AS hero_internal_name,
+                    o.match_count,
+                    o.win_count,
+                    o.win_rate,
+                    o.rating,
+                    o.tier,
+                    o.build_items_json,
+                    o.build_win_rate,
+                    o.updated_at
+                FROM overview_role_meta o
+                LEFT JOIN heroes h ON h.hero_id = o.hero_id
+                WHERE o.game_mode = ?
+                ORDER BY o.position_id ASC, o.rank_order ASC
+                """,
+                (game_mode,),
+            ).fetchall()
+
+        for row in rows:
+            pos = row["position_id"]
+            if pos not in result:
+                continue
+            if len(result[pos]) >= limit_per_role:
+                continue
+            try:
+                build_items = json.loads(row["build_items_json"] or "[]")
+            except Exception:
+                build_items = []
+            result[pos].append(
+                RoleMetaEntry(
+                    hero_id=int(row["hero_id"]),
+                    hero_name=str(row["hero_name"]),
+                    hero_internal_name=str(row["hero_internal_name"]),
+                    position_id=pos,
+                    match_count=int(row["match_count"]),
+                    win_count=int(row["win_count"]),
+                    win_rate=float(row["win_rate"]),
+                    rating=int(row["rating"]),
+                    tier=str(row["tier"]),
+                    build_items=build_items if isinstance(build_items, list) else [],
+                    build_win_rate=(
+                        float(row["build_win_rate"]) if row["build_win_rate"] is not None else None
+                    ),
+                    updated_at=str(row["updated_at"] or ""),
+                )
+            )
+        return result
 
     # ------------------------------------------------------------------
     # API Usage & Token Quota Logging

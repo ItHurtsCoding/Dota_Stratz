@@ -20,6 +20,7 @@ from src.services.sync_service import (
     analyze_match_verdict,
     compute_hero_item_builds,
     compute_meta_rows_from_win_day,
+    compute_role_meta_entries,
     normalize_lane_outcome,
     reconstruct_skill_order_1_to_10,
 )
@@ -189,6 +190,31 @@ class FakeStratzClient:
             rate_limit_headers={},
         )
 
+    def fetch_overview_role_meta_7k(self, game_mode: str = "ALL_PICK_RANKED"):
+        sample = [
+            {"heroId": 145, "matchCount": 6000, "winCount": 3360},
+            {"heroId": 1, "matchCount": 4200, "winCount": 2184},
+            {"heroId": 138, "matchCount": 2500, "winCount": 1225},
+        ]
+        return StratzCallResult(
+            data={"heroStats": {f"p{i}": sample for i in range(1, 6)}},
+            status_code=200,
+            duration_ms=90,
+            rate_limit_headers={},
+        )
+
+    def fetch_batch_role_item_builds(self, hero_pos_pairs, bracket_basic: str = "DIVINE_IMMORTAL"):
+        sample_items = [
+            {"itemId": 1, "matchCount": 500, "winCount": 280, "time": 12},
+            {"itemId": 116, "matchCount": 420, "winCount": 240, "time": 24},
+        ]
+        return StratzCallResult(
+            data={"heroStats": {f"h{i}": sample_items for i in range(len(hero_pos_pairs))}},
+            status_code=200,
+            duration_ms=80,
+            rate_limit_headers={},
+        )
+
 
 def test_normalize_steam_id32() -> None:
     assert normalize_steam_id32("123456789") == 123456789
@@ -330,6 +356,21 @@ def test_reconstruct_skill_order_1_to_10() -> None:
     assert [s.ability_id for s in steps] == [5024, 5025, 5025, 5023, 5025, 5026, 5025, 5024, 5024, 5024]
 
 
+def test_compute_role_meta_entries() -> None:
+    raw = [
+        {"heroId": 50, "matchCount": 40000, "winCount": 22120},  # 55.3% high vol -> S
+        {"heroId": 102, "matchCount": 9000, "winCount": 4680},  # 52.0% solid -> A
+        {"heroId": 1, "matchCount": 4000, "winCount": 1840},    # 46.0% weak -> D/C
+        {"heroId": 99, "matchCount": 12, "winCount": 12},       # 100% tiny sample -> filtered out
+    ]
+    entries = compute_role_meta_entries(raw, position_id="POSITION_5", limit=5)
+    assert entries[0].hero_id == 50
+    assert entries[0].tier == "S"
+    assert entries[0].rating >= 90
+    assert entries[1].hero_id == 102
+    assert all(e.hero_id != 99 for e in entries)
+
+
 def test_gui_headless_smoke(tmp_path: Path) -> None:
     os.environ["QT_QPA_PLATFORM"] = "offscreen"
     os.environ["AUTO_SYNC_ON_STARTUP"] = "false"
@@ -343,6 +384,8 @@ def test_gui_headless_smoke(tmp_path: Path) -> None:
     db.add_or_update_team_member(123456789, "Tester", "Pos 2 · Мид", slot=2)
     service.sync_all(game_mode="ALL_PICK_RANKED")
     service.sync_hero_item_builds(hero_id=145)
+    ov_rep = service.sync_overview_role_meta(game_mode="ALL_PICK_RANKED", top_builds_per_role=3)
+    assert ov_rep.ok is True and ov_rep.api_calls_made == 2
     m_rep = service.sync_team_matches(take_per_player=5)
     assert m_rep.ok is True and m_rep.api_calls_made == 1
     db.set_team_member_hero(123456789, 1)
@@ -350,13 +393,22 @@ def test_gui_headless_smoke(tmp_path: Path) -> None:
     assets = AssetManager(heroes_dir=tmp_path / "heroes", items_dir=tmp_path / "items")
     win = MainWindow(db=db, sync_service=service, asset_manager=assets)
 
-    # Проверяем все 5 вкладок (Обзор, Мета, Команда, Матчи, Настройки)
-    assert win.overview_page.movers_table.rowCount() >= 1
+    # Проверяем все вкладки (Обзор, Мета, Команда, Матчи, Билды 7k+, Настройки)
+    assert win.overview_page.columns_layout.count() == 5
     assert win.meta_page.table.rowCount() == 2
     assert win.meta_page.rendered_items_count == 2
     assert win.team_page._cards[2].steam_account_id == 123456789
     assert win.team_page.heroes_table.rowCount() == 2
     assert win.matches_page.table.rowCount() == 1
+
+    # Проверяем, что выпадающий список героев на вкладке «Команда» открывается с самого верха
+    win._switch_page(2)
+    win.team_page.hero_combo.setCurrentIndex(win.team_page.hero_combo.count() - 1)
+    win.team_page.hero_combo.showPopup()
+    app.processEvents()
+    sb = win.team_page.hero_combo.view().verticalScrollBar()
+    assert sb is None or sb.value() == sb.minimum()
+    win.team_page.hero_combo.hidePopup()
 
     # Переключение всех 6 вкладок и режимов не ломает UI
     for idx in range(6):

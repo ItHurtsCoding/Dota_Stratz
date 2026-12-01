@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 from collections import defaultdict
 from datetime import datetime, timezone
 
@@ -19,6 +20,7 @@ from src.models.domain import (
     MetaHeroRow,
     PatchInfo,
     PlayerHeroStat,
+    RoleMetaEntry,
     SyncReport,
     TeamMatch,
     TeamMatchPlayer,
@@ -308,6 +310,136 @@ def compute_hero_item_builds(
         )
     rows.sort(key=lambda r: (r.match_count, r.win_rate), reverse=True)
     return rows
+
+
+def compute_role_meta_entries(
+    raw_records: list[dict],
+    position_id: str,
+    limit: int = 10,
+) -> list[RoleMetaEntry]:
+    """
+    Рассчитывает D2PT-подобный рейтинг (0..100) и тир (S/A/B/C/D) для героев
+    на конкретной позиции (Pos 1–5) в брекете 7k+ / Divine–Immortal.
+    Учитывает и винрейт, и популярность, отсеивая шум с малой выборкой.
+    """
+    if not raw_records:
+        return []
+
+    agg: dict[int, list[int]] = defaultdict(lambda: [0, 0])
+    for rec in raw_records:
+        hid = int(rec.get("heroId") or 0)
+        mc = int(rec.get("matchCount") or 0)
+        wc = int(rec.get("winCount") or 0)
+        if hid <= 0 or mc <= 0:
+            continue
+        agg[hid][0] += mc
+        agg[hid][1] += wc
+
+    if not agg:
+        return []
+
+    total_picks = sum(v[0] for v in agg.values())
+    min_matches = max(250, int(total_picks * 0.004)) if total_picks >= 50000 else max(1, int(total_picks * 0.004))
+    eligible = [(hid, mc, wc) for hid, (mc, wc) in agg.items() if mc >= min_matches]
+    if not eligible:
+        eligible = sorted([(hid, mc, wc) for hid, (mc, wc) in agg.items()], key=lambda x: x[1], reverse=True)[: max(limit, 10)]
+
+    now = utc_now_iso()
+    entries: list[RoleMetaEntry] = []
+    # Байесовское сглаживание (приор 300 матчей при 50% WR), чтобы редкие герои не получали 100/100
+    prior_m = 300.0
+    for hid, mc, wc in eligible:
+        wr = round((wc / mc) * 100.0, 1) if mc > 0 else 0.0
+        smoothed_wr = ((wc + prior_m * 0.5) / (mc + prior_m)) * 100.0
+        pick_share = mc / max(1, total_picks)
+        wr_term = (smoothed_wr - 50.0) * 5.2
+        vol_term = min(16.0, max(0.0, (math.log10(max(10, mc)) - 1.8) * 5.6))
+        share_term = min(14.0, pick_share * 165.0)
+        raw_rating = 36.0 + wr_term + vol_term + share_term
+        rating = max(20, min(100, int(round(raw_rating))))
+
+        if rating >= 84:
+            tier = "S"
+        elif rating >= 70:
+            tier = "A"
+        elif rating >= 56:
+            tier = "B"
+        elif rating >= 42:
+            tier = "C"
+        else:
+            tier = "D"
+
+        entries.append(
+            RoleMetaEntry(
+                hero_id=hid,
+                hero_name="",
+                hero_internal_name="",
+                position_id=position_id,
+                match_count=mc,
+                win_count=wc,
+                win_rate=wr,
+                rating=rating,
+                tier=tier,
+                updated_at=now,
+            )
+        )
+
+    entries.sort(key=lambda e: (e.rating, e.win_rate, e.match_count), reverse=True)
+    return entries[:limit]
+
+
+def extract_compact_build_strip(
+    raw_purchases: list[dict],
+    items_by_id: dict[int, object],
+    max_items: int = 6,
+) -> tuple[list[dict], float | None]:
+    """
+    Извлекает компактную полоску из 6 ключевых предметов (ранний сапог/стики -> кор-слоты по минутам)
+    и средний винрейт сборки для карточки героя в 5-колоночной витрине меты.
+    """
+    if not raw_purchases:
+        return [], None
+
+    rows = compute_hero_item_builds(raw_purchases, hero_id=0, bracket_id="DIVINE_IMMORTAL", position_id="ALL")
+    # Оставляем популярные не-расходные предметы (один лучший сапог + кор-предметы)
+    boot_chosen = False
+    selected: list[tuple[float, dict, float]] = []
+    # Сначала отберем кандидатов по популярности (топ 16)
+    candidates: list[HeroItemBuildRow] = []
+    for r in rows:
+        it = items_by_id.get(r.item_id)
+        if it is None or getattr(it, "is_recipe", False):
+            continue
+        slug = getattr(it, "name", "")
+        if slug in BUILD_TIMELINE_EXCLUDE_SLUGS:
+            continue
+        if r.item_id in BOOT_ITEM_IDS:
+            if boot_chosen:
+                continue
+            boot_chosen = True
+        candidates.append(r)
+        if len(candidates) >= max_items:
+            break
+
+    for r in candidates:
+        it = items_by_id[r.item_id]
+        selected.append(
+            (
+                r.avg_minute,
+                {
+                    "item_id": r.item_id,
+                    "item_name": getattr(it, "label", "") or getattr(it, "display_name", "") or f"Item #{r.item_id}",
+                    "item_internal_name": getattr(it, "name", ""),
+                    "avg_minute": int(round(r.avg_minute)),
+                },
+                r.win_rate,
+            )
+        )
+
+    selected.sort(key=lambda x: x[0])
+    strip = [x[1] for x in selected]
+    avg_wr = round(sum(x[2] for x in selected) / len(selected), 1) if selected else None
+    return strip, avg_wr
 
 
 def normalize_lane_outcome(raw_outcome: str | None, team_is_radiant: bool) -> str:
@@ -1099,6 +1231,78 @@ class SyncService:
             ok=True,
             message=f"Загружено матчей команды: {saved} (потрачен ровно 1 запрос STRATZ).",
             api_calls_made=1,
+            meta_rows_updated=saved,
+        )
+
+    def sync_overview_role_meta(
+        self,
+        game_mode: str = "ALL_PICK_RANKED",
+        top_builds_per_role: int = 5,
+    ) -> SyncReport:
+        """
+        Обновляет 5-колоночную витрину 7000+ MMR Meta (Pos 1–5) + компактные билды Топ-5 на роль.
+        Всего 2 GraphQL-запроса STRATZ (1 запрос на все 5 позиций + 1 batch-запрос на 25 билдов).
+        """
+        if not self.db.get_heroes() or not self.db.get_items(include_recipes=True):
+            self.sync_constants()
+
+        client = self._get_stratz_client()
+        api_calls = 0
+        try:
+            res = client.fetch_overview_role_meta_7k(game_mode=game_mode)
+            api_calls += 1
+            self.db.log_api_call("STRATZ", f"overview_role_meta_7k:{game_mode}", res.status_code, res.duration_ms, cost_units=1)
+            self._save_rate_limit_headers(res.rate_limit_headers)
+        except StratzAuthError as exc:
+            self.db.log_api_call("STRATZ", f"overview_role_meta_7k:{game_mode}", 401, 0, cost_units=0, error_message=str(exc))
+            return SyncReport(ok=False, message=str(exc))
+        except (StratzError, Exception) as exc:
+            self.db.log_api_call("STRATZ", f"overview_role_meta_7k:{game_mode}", 500, 0, cost_units=0, error_message=str(exc))
+            return SyncReport(ok=False, message=f"Ошибка загрузки 7k+ меты по ролям: {exc}")
+
+        hs = res.data.get("heroStats") or {}
+        pos_keys = [
+            ("p1", "POSITION_1"),
+            ("p2", "POSITION_2"),
+            ("p3", "POSITION_3"),
+            ("p4", "POSITION_4"),
+            ("p5", "POSITION_5"),
+        ]
+        by_pos: dict[str, list[RoleMetaEntry]] = {}
+        build_pairs: list[tuple[int, str]] = []
+        pair_to_entry: dict[int, RoleMetaEntry] = {}
+
+        for alias, pos_id in pos_keys:
+            entries = compute_role_meta_entries(hs.get(alias) or [], position_id=pos_id, limit=10)
+            by_pos[pos_id] = entries
+            for e in entries[:top_builds_per_role]:
+                idx = len(build_pairs)
+                build_pairs.append((e.hero_id, pos_id))
+                pair_to_entry[idx] = e
+
+        # 2-й запрос: batch-загрузка компактных билдов для Топ-5 × 5 ролей = 25 пар
+        if build_pairs:
+            try:
+                b_res = client.fetch_batch_role_item_builds(build_pairs, bracket_basic="DIVINE_IMMORTAL")
+                api_calls += 1
+                self.db.log_api_call("STRATZ", f"overview_batch_builds:{len(build_pairs)}", b_res.status_code, b_res.duration_ms, cost_units=1)
+                self._save_rate_limit_headers(b_res.rate_limit_headers)
+                b_hs = b_res.data.get("heroStats") or {}
+                items_by_id = {it.item_id: it for it in self.db.get_items(include_recipes=True)}
+                for idx, entry in pair_to_entry.items():
+                    raw_items = b_hs.get(f"h{idx}") or []
+                    strip, avg_wr = extract_compact_build_strip(raw_items, items_by_id, max_items=6)
+                    entry.build_items = strip
+                    entry.build_win_rate = avg_wr
+            except Exception as exc:
+                self.db.log_api_call("STRATZ", "overview_batch_builds", 500, 0, cost_units=0, error_message=str(exc))
+
+        saved = self.db.replace_overview_role_meta(game_mode=game_mode, by_position=by_pos)
+        self.db.set_meta(f"last_sync_overview_meta_{game_mode}", utc_now_iso())
+        return SyncReport(
+            ok=True,
+            message=f"7k+ мета по 5 ролям обновлена ({saved} героев, {api_calls} запроса STRATZ).",
+            api_calls_made=api_calls,
             meta_rows_updated=saved,
         )
 

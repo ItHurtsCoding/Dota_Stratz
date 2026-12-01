@@ -60,6 +60,11 @@ class SyncWorker(QThread):
                     bracket_basic=self.bracket_id,
                     position_id=self.position_id,
                 )
+            elif self.mode == "overview_meta":
+                report = self.sync_service.sync_overview_role_meta(
+                    game_mode=self.game_mode,
+                    top_builds_per_role=5,
+                )
             elif self.mode == "assets":
                 assets = self.asset_manager or AssetManager()
                 heroes = self.sync_service.db.get_heroes()

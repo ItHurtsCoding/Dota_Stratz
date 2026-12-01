@@ -240,6 +240,16 @@ class MatchesPage(QWidget):
         else:
             self._update_sync_button_text()
 
+    def select_match(self, match_id: int) -> None:
+        if match_id <= 0:
+            return
+        for row in range(self.table.rowCount()):
+            item = self.table.item(row, 0)
+            if item is not None and int(item.data(Qt.ItemDataRole.UserRole) or 0) == match_id:
+                self.table.selectRow(row)
+                self.table.scrollToItem(item)
+                return
+
     def _refresh_player_filter_items(self) -> None:
         current_data = self.player_filter.currentData()
         members = self.db.get_team_members()

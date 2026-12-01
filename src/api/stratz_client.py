@@ -395,6 +395,78 @@ class StratzClient:
         """
         return self.execute_query(query)
 
+    def fetch_overview_role_meta_7k(
+        self,
+        game_mode: str = "ALL_PICK_RANKED",
+    ) -> StratzCallResult:
+        """
+        1 ОДИН комбинированный GraphQL-запрос -> 7k+ (Divine + Immortal) мета сразу по ВСЕМ 5 позициям (Pos 1–5).
+        """
+        if game_mode not in GAME_MODES_BY_CODE:
+            raise ValueError(f"Неизвестный режим игры: {game_mode}")
+
+        query = f"""
+        query OverviewRoleMeta7k {{
+          heroStats {{
+            p1: winWeek(take: 1, gameModeIds: [{game_mode}], bracketIds: [DIVINE, IMMORTAL], positionIds: [POSITION_1]) {{
+              heroId
+              matchCount
+              winCount
+            }}
+            p2: winWeek(take: 1, gameModeIds: [{game_mode}], bracketIds: [DIVINE, IMMORTAL], positionIds: [POSITION_2]) {{
+              heroId
+              matchCount
+              winCount
+            }}
+            p3: winWeek(take: 1, gameModeIds: [{game_mode}], bracketIds: [DIVINE, IMMORTAL], positionIds: [POSITION_3]) {{
+              heroId
+              matchCount
+              winCount
+            }}
+            p4: winWeek(take: 1, gameModeIds: [{game_mode}], bracketIds: [DIVINE, IMMORTAL], positionIds: [POSITION_4]) {{
+              heroId
+              matchCount
+              winCount
+            }}
+            p5: winWeek(take: 1, gameModeIds: [{game_mode}], bracketIds: [DIVINE, IMMORTAL], positionIds: [POSITION_5]) {{
+              heroId
+              matchCount
+              winCount
+            }}
+          }}
+        }}
+        """
+        return self.execute_query(query)
+
+    def fetch_batch_role_item_builds(
+        self,
+        hero_pos_pairs: list[tuple[int, str]],
+        bracket_basic: str = "DIVINE_IMMORTAL",
+    ) -> StratzCallResult:
+        """
+        1 ОДИН batch GraphQL-запрос -> компактные сборки предметов сразу для Топ-5 героев по всем 5 ролям (25 пар).
+        """
+        if not hero_pos_pairs:
+            return StratzCallResult(data={"heroStats": {}}, status_code=200, duration_ms=0, rate_limit_headers={})
+
+        fields: list[str] = []
+        for idx, (hid, pos) in enumerate(hero_pos_pairs):
+            if pos not in VALID_POSITIONS:
+                continue
+            fields.append(
+                f"h{idx}: itemFullPurchase(heroId: {int(hid)}, bracketBasicIds: [{bracket_basic}], positionIds: [{pos}]) "
+                "{ itemId matchCount winCount time }"
+            )
+        fields_str = "\n            ".join(fields)
+        query = f"""
+        query BatchRoleItemBuilds {{
+          heroStats {{
+            {fields_str}
+          }}
+        }}
+        """
+        return self.execute_query(query)
+
     def fetch_constants(self) -> StratzCallResult:
         """Резервный запрос констант (герои + патчи), если Valve Datafeed недоступен."""
         query = """

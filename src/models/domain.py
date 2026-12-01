@@ -259,3 +259,22 @@ class HeroProBuild:
     situational_items: list[BuildItemStep] = field(default_factory=list)
     talents: list[BuildTalentTier] = field(default_factory=list)
     updated_at: str = ""
+
+
+@dataclass
+class RoleMetaEntry:
+    """Строка героя в 5-колоночной витрине 7000+ MMR Meta (как на Dota2ProTracker)."""
+
+    hero_id: int
+    hero_name: str
+    hero_internal_name: str
+    position_id: str  # POSITION_1 .. POSITION_5
+    match_count: int
+    win_count: int
+    win_rate: float
+    rating: int       # 0..100
+    tier: str         # S / A / B / C / D
+    build_items: list[dict] = field(default_factory=list)  # [{item_id, item_name, item_internal_name}]
+    build_win_rate: float | None = None
+    updated_at: str = ""
+

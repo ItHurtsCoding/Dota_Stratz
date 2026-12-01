@@ -233,6 +233,10 @@ class MetaPage(QWidget):
                 self._selected_hero_id, self.current_bracket(), self.current_position()
             )
 
+    def select_position(self, pos_code: str) -> None:
+        if pos_code in self.role_buttons:
+            self._select_position(pos_code)
+
     def _on_hero_selected(self) -> None:
         row = self.table.currentRow()
         if row < 0:
