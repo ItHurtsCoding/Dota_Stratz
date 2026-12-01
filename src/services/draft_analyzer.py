@@ -441,10 +441,11 @@ def evaluate_team_draft(
                 pair_synergies.append((h1.label, h2.label, avg_s))
 
     if pair_synergies:
-        avg_pair_syn = sum(x[2] for x in pair_synergies) / len(pair_synergies)
-        # Более мягкий наклон для отрицательных синергий (*7.5 вместо *12), чтобы мелкие минусы не ломали оценку
-        syn_mult = 12.0 if avg_pair_syn >= 0 else 7.5
-        pair_score = max(20.0, min(100.0, 56.0 + avg_pair_syn * syn_mult))
+        # Учитываем только положительную синергию (антисинергия не штрафует оценку)
+        pos_syns = [x[2] for x in pair_synergies if x[2] > 0.0]
+        pos_avg = (sum(pos_syns) / len(pair_synergies)) if pos_syns else 0.0
+        strong_bonus = 6.0 * sum(1 for x in pair_synergies if x[2] > 3.5)
+        pair_score = max(54.0, min(100.0, 56.0 + pos_avg * 14.0 + strong_bonus))
     else:
         pair_score = 54.0
 
@@ -636,18 +637,10 @@ def evaluate_team_draft(
         pros.append("Все 5 героев стоят на своих профильных позициях — нет просадок по ролям.")
 
     if pair_synergies:
-        best_pairs = sorted([x for x in pair_synergies if x[2] >= 0.8], key=lambda x: x[2], reverse=True)[:2]
-        severe_anti = sorted([x for x in pair_synergies if x[2] <= -3.0], key=lambda x: x[2])[:2]
-        moderate_anti = sorted([x for x in pair_synergies if -3.0 < x[2] <= -2.2], key=lambda x: x[2])[:2]
+        best_pairs = sorted([x for x in pair_synergies if x[2] > 3.5], key=lambda x: x[2], reverse=True)[:3]
         if best_pairs:
             p_txt = ", ".join(f"{a} + {b} ({val:+.1f}%)" for a, b, val in best_pairs)
-            pros.append(f"Хорошая синергия связок: {p_txt}.")
-        if severe_anti:
-            w_txt = ", ".join(f"{a} + {b} ({val:+.1f}%)" for a, b, val in severe_anti)
-            cons.append(f"Сильная антисинергия внутри пика: {w_txt}.")
-        if moderate_anti:
-            m_txt = ", ".join(f"{a} + {b} ({val:+.1f}%)" for a, b, val in moderate_anti)
-            warnings.append(f"Умеренная антисинергия связок: {m_txt}.")
+            pros.append(f"Сильная синергия связок (>3.5%): {p_txt}.")
 
     # Самые жёсткие проблемы поднимаем в самый верх списка рисков
     top_risks: list[str] = []
