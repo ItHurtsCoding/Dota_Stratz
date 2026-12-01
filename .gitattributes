@@ -1,0 +1,2 @@
+# Гарантируем Windows CRLF для .bat файлов (в том числе в GitHub Download ZIP)
+*.bat text eol=crlf
