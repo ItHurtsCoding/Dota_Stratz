@@ -1,18 +1,21 @@
 from __future__ import annotations
 
-from PySide6.QtCore import QSize, Qt, Signal
-from PySide6.QtGui import QColor, QPixmap
+from PySide6.QtCore import QRectF, QSize, Qt, Signal
+from PySide6.QtGui import QColor, QMouseEvent, QPainter, QPainterPath, QPixmap
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
     QFrame,
+    QGridLayout,
     QHBoxLayout,
     QHeaderView,
     QLabel,
     QLineEdit,
     QPushButton,
     QScrollArea,
+    QSizePolicy,
     QSplitter,
+    QStackedWidget,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
@@ -50,6 +53,115 @@ POS_RU_SHORT: dict[str, str] = {
     "POSITION_5": "Хард-сап (Pos 5)",
 }
 
+TIER_BAND_SPEC: tuple[tuple[str, str, str, str], ...] = (
+    ("S", "S", "#f0b429", "#0f141b"),
+    ("A", "A", "#2ea043", "#ffffff"),
+    ("B", "B", "#388bfd", "#ffffff"),
+    ("C", "C", "#4b5b70", "#e6edf3"),
+    ("D", "D", "#c94a38", "#ffffff"),
+    ("", "—", "#1c2533", "#64748b"),
+)
+
+
+def _rounded_tile_pixmap(src: QPixmap, w: int, h: int, radius: int = 5) -> QPixmap:
+    if src.isNull():
+        out = QPixmap(w, h)
+        out.fill(QColor("#1a2330"))
+        return out
+    scaled = src.scaled(
+        w, h, Qt.AspectRatioMode.KeepAspectRatioByExpanding, Qt.TransformationMode.SmoothTransformation
+    )
+    out = QPixmap(w, h)
+    out.fill(Qt.GlobalColor.transparent)
+    p = QPainter(out)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    path = QPainterPath()
+    path.addRoundedRect(QRectF(0, 0, w, h), radius, radius)
+    p.setClipPath(path)
+    dx = (w - scaled.width()) // 2
+    dy = (h - scaled.height()) // 2
+    p.drawPixmap(dx, dy, scaled)
+    p.end()
+    return out
+
+
+class TierHeroTile(QFrame):
+    """Интерактивная плитка героя внутри полосы тирлиста (S / A / B / C / D / Вне роли)."""
+
+    clicked = Signal(int)  # hero_id
+
+    def __init__(
+        self,
+        row: MetaHeroRow,
+        icons: IconCache,
+        is_off_role: bool = False,
+        selected: bool = False,
+        tooltip: str = "",
+    ) -> None:
+        super().__init__()
+        self.hero_id = row.hero_id
+        self._is_off_role = is_off_role
+        self.setFixedSize(80, 74)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        if tooltip:
+            self.setToolTip(tooltip)
+
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(4, 4, 4, 3)
+        lay.setSpacing(2)
+
+        img = QLabel()
+        img.setFixedSize(70, 38)
+        img.setStyleSheet("border: none; background: transparent;")
+        hpath = icons.assets.get_hero_icon_path(row.hero_internal_name)
+        pm = QPixmap(str(hpath)) if hpath else QPixmap()
+        img.setPixmap(_rounded_tile_pixmap(pm, 70, 38, radius=4))
+        lay.addWidget(img, 0, Qt.AlignmentFlag.AlignHCenter)
+
+        wr_col = (
+            "#64748b"
+            if is_off_role
+            else ("#56e37a" if row.win_rate >= 52.0 else ("#ff7b7b" if row.win_rate < 48.0 else "#cbd5e1"))
+        )
+        short_nm = row.hero_name if len(row.hero_name) <= 10 else row.hero_name[:9] + "…"
+        nm_lbl = QLabel(short_nm)
+        nm_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        nm_lbl.setStyleSheet(
+            f"border: none; font-size: 9.5px; font-weight: 600; "
+            f"color: {'#64748b' if is_off_role else '#e2e8f0'};"
+        )
+        wr_lbl = QLabel(f"{row.win_rate:.1f}%")
+        wr_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        wr_lbl.setStyleSheet(f"border: none; font-size: 9.5px; font-weight: 700; color: {wr_col};")
+
+        # Компактно: имя + WR в 1–2 чистые строки
+        lay.addWidget(nm_lbl)
+        lay.addWidget(wr_lbl)
+        self.set_selected(selected)
+
+    def set_selected(self, selected: bool) -> None:
+        if selected:
+            self.setStyleSheet(
+                "TierHeroTile { background-color: #1f2d40; border: 2px solid #f0b429; border-radius: 6px; }"
+            )
+        elif self._is_off_role:
+            self.setStyleSheet(
+                "TierHeroTile { background-color: #10161f; border: 1px solid #1b2432; border-radius: 6px; }"
+                "TierHeroTile:hover { background-color: #172130; border-color: #364962; }"
+            )
+        else:
+            self.setStyleSheet(
+                "TierHeroTile { background-color: #151e2b; border: 1px solid #243347; border-radius: 6px; }"
+                "TierHeroTile:hover { background-color: #1c2838; border-color: #466180; }"
+            )
+
+    def mousePressEvent(self, event: QMouseEvent) -> None:
+        if event.button() == Qt.MouseButton.LeftButton:
+            event.accept()
+            self.clicked.emit(self.hero_id)
+            return
+        super().mousePressEvent(event)
+
 
 class MetaPage(QWidget):
     """Вкладка 2 (Вариант A): Роли-пилюли, тиры S/A/B/C, полоски WR% и билды Early/Core/Late."""
@@ -67,6 +179,7 @@ class MetaPage(QWidget):
         self._selected_hero_row: MetaHeroRow | None = None
         self._meta_rows_by_id: dict[int, MetaHeroRow] = {}
         self._tier_info_by_id: dict[int, tuple[str, bool, str]] = {}  # hero_id -> (tier, is_off_role, main_role)
+        self._tier_tiles: dict[int, TierHeroTile] = {}
         self._auto_requested_builds: set[tuple[int, str, str]] = set()
         self._auto_requested_slices: set[tuple[str, str, str]] = set()
         self.rendered_items_count = 0
@@ -77,15 +190,29 @@ class MetaPage(QWidget):
         root.setContentsMargins(18, 14, 18, 14)
         root.setSpacing(10)
 
-        # Верхний заголовок
+        # Верхний заголовок + переключатель вида (Тирлист / Таблица)
         hdr_row = QHBoxLayout()
+        hdr_row.setSpacing(8)
         self.title_lbl = QLabel("Мета и билды")
         self.title_lbl.setObjectName("SectionTitle")
         self.meta_info_lbl = QLabel("")
         self.meta_info_lbl.setObjectName("MutedLabel")
+
+        self.view_tierlist_btn = QPushButton("Тирлист")
+        self.view_tierlist_btn.setObjectName("RolePill")
+        self.view_tierlist_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.view_tierlist_btn.clicked.connect(lambda: self._switch_view_mode(0))
+
+        self.view_table_btn = QPushButton("Таблица")
+        self.view_table_btn.setObjectName("RolePill")
+        self.view_table_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.view_table_btn.clicked.connect(lambda: self._switch_view_mode(1))
+
         hdr_row.addWidget(self.title_lbl)
         hdr_row.addStretch(1)
         hdr_row.addWidget(self.meta_info_lbl)
+        hdr_row.addWidget(self.view_tierlist_btn)
+        hdr_row.addWidget(self.view_table_btn)
         root.addLayout(hdr_row)
 
         # Строка 1 фильтров: быстрые кнопки-пилюли позиций
@@ -130,10 +257,19 @@ class MetaPage(QWidget):
         filter_row.addWidget(self.sync_slice_btn)
         root.addLayout(filter_row)
 
-        # Сплиттер: слева таблица меты, справа сборка Early / Core / Late
+        # Сплиттер: слева Тирлист / Таблица (стек), справа сборка Early / Core / Late
         splitter = QSplitter(Qt.Orientation.Horizontal)
 
-        # --- Таблица меты (6 чистых колонок, без горизонтального скролла) ---
+        self.left_stack = QStackedWidget()
+
+        # --- Вид 0 (по умолчанию): Визуальный Тирлист (S / A / B / C / D / Вне роли) ---
+        self.tierlist_scroll = QScrollArea()
+        self.tierlist_scroll.setWidgetResizable(True)
+        self.tierlist_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.tierlist_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.left_stack.addWidget(self.tierlist_scroll)
+
+        # --- Вид 1: Таблица меты (6 чистых колонок, без горизонтального скролла) ---
         self.table = QTableWidget(0, 6)
         self.table.setHorizontalHeaderLabels(["Тир", "Герой", "Матчи", "WR %", "PR %", "Тренд 3д"])
         self.table.setIconSize(HERO_ICON_SIZE)
@@ -206,10 +342,32 @@ class MetaPage(QWidget):
         scroll.setWidget(self.stages_container)
         b_lay.addWidget(scroll, 1)
 
-        splitter.addWidget(self.table)
+        self.left_stack.addWidget(self.table)
+        splitter.addWidget(self.left_stack)
         splitter.addWidget(build_panel)
-        splitter.setSizes([740, 390])
+        splitter.setSizes([760, 380])
         root.addWidget(splitter, 1)
+        self._switch_view_mode(0)
+
+    def _switch_view_mode(self, idx: int) -> None:
+        self.left_stack.setCurrentIndex(idx)
+        for i, btn in enumerate((self.view_tierlist_btn, self.view_table_btn)):
+            btn.setProperty("active", i == idx)
+            btn.style().unpolish(btn)
+            btn.style().polish(btn)
+
+    def _on_tier_tile_clicked(self, hero_id: int) -> None:
+        if hero_id not in self._meta_rows_by_id:
+            return
+        prev_id = self._selected_hero_id
+        self._selected_hero_id = hero_id
+        self._selected_hero_row = self._meta_rows_by_id.get(hero_id)
+        if prev_id in self._tier_tiles:
+            self._tier_tiles[prev_id].set_selected(False)
+        if hero_id in self._tier_tiles:
+            self._tier_tiles[hero_id].set_selected(True)
+        self.sync_items_btn.setEnabled(True)
+        self._refresh_items_panel(auto_fetch=True)
 
     def current_bracket(self) -> str:
         return str(self.bracket_combo.currentData() or "ALL")
@@ -522,10 +680,11 @@ class MetaPage(QWidget):
         # По умолчанию сортируем по умному Тиру + Рейтингу на позиции (S -> A -> B -> C -> D -> непрофильные без тира внизу)
         self.table.sortItems(0, Qt.SortOrder.DescendingOrder)
 
-        if not rows:
+        if not prepared:
             self._selected_hero_id = None
             self._selected_hero_row = None
             self.sync_items_btn.setEnabled(False)
+            self._render_tierlist([], position)
             self._refresh_items_panel(auto_fetch=False)
             return
 
@@ -538,4 +697,122 @@ class MetaPage(QWidget):
         else:
             self._selected_hero_row = self._meta_rows_by_id.get(self._selected_hero_id)
 
+        self._render_tierlist(prepared, position)
         self._refresh_items_panel(auto_fetch=False)
+
+    def _render_tierlist(
+        self,
+        prepared: list[tuple[MetaHeroRow, str, float, bool, str, float | None]],
+        position: str,
+    ) -> None:
+        """Рендерит классический визуальный тирлист (полосы S / A / B / C / D + Вне роли без тира)."""
+        self._tier_tiles.clear()
+        wrapper = QWidget()
+        wrapper.setStyleSheet("background: transparent;")
+        w_lay = QVBoxLayout(wrapper)
+        w_lay.setSizeConstraint(QVBoxLayout.SizeConstraint.SetMinimumSize)
+        w_lay.setContentsMargins(0, 0, 6, 8)
+        w_lay.setSpacing(8)
+
+        if not prepared:
+            empty = QLabel("Нет героев для отображения — нажмите «Обновить срез» или измените фильтр.")
+            empty.setObjectName("MutedLabel")
+            empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            w_lay.addWidget(empty)
+            w_lay.addStretch(1)
+            self.tierlist_scroll.setWidget(wrapper)
+            return
+
+        grouped: dict[str, list[tuple[MetaHeroRow, str, float, bool, str, float | None]]] = {
+            t: [] for t, _, _, _ in TIER_BAND_SPEC
+        }
+        for entry in prepared:
+            grouped.setdefault(entry[1], []).append(entry)
+        for lst in grouped.values():
+            lst.sort(key=lambda x: x[2], reverse=True)
+
+        cols_per_row = 8
+        for tier_key, badge_text, bg_hex, fg_hex in TIER_BAND_SPEC:
+            items = grouped.get(tier_key) or []
+            if not items:
+                continue
+
+            band = QFrame()
+            band.setStyleSheet(
+                "QFrame { background-color: #111822; border: 1px solid #202d3f; border-radius: 8px; }"
+            )
+            b_lay = QHBoxLayout(band)
+            b_lay.setContentsMargins(0, 0, 8, 0)
+            b_lay.setSpacing(10)
+
+            banner = QFrame()
+            banner.setFixedWidth(64)
+            banner.setStyleSheet(
+                f"QFrame {{ background-color: {bg_hex}; border: none; "
+                f"border-top-left-radius: 7px; border-bottom-left-radius: 7px; }}"
+            )
+            bn_lay = QVBoxLayout(banner)
+            bn_lay.setContentsMargins(4, 10, 4, 10)
+            bn_lay.setSpacing(2)
+
+            if tier_key:
+                t_lbl = QLabel(badge_text)
+                t_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+                t_lbl.setStyleSheet(
+                    f"border: none; background: transparent; color: {fg_hex}; "
+                    f"font-family: 'Exo 2', sans-serif; font-size: 24px; font-weight: 800;"
+                )
+            else:
+                t_lbl = QLabel("Вне\nроли")
+                t_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+                t_lbl.setStyleSheet(
+                    f"border: none; background: transparent; color: {fg_hex}; "
+                    f"font-size: 11px; font-weight: 700;"
+                )
+            cnt_lbl = QLabel(f"{len(items)}")
+            cnt_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            cnt_lbl.setStyleSheet(
+                f"border: none; background: transparent; color: {fg_hex}; font-size: 10px; font-weight: 600;"
+            )
+            bn_lay.addStretch(1)
+            bn_lay.addWidget(t_lbl)
+            bn_lay.addWidget(cnt_lbl)
+            bn_lay.addStretch(1)
+            b_lay.addWidget(banner)
+
+            grid_host = QWidget()
+            grid_host.setStyleSheet("background: transparent; border: none;")
+            grid = QGridLayout(grid_host)
+            grid.setContentsMargins(0, 8, 0, 8)
+            grid.setHorizontalSpacing(6)
+            grid.setVerticalSpacing(6)
+
+            for i, (r, t_k, _sc, is_off, main_role, h_share) in enumerate(items):
+                sign = "+" if r.win_rate_delta > 0 else ""
+                if is_off:
+                    sh_s = f" ({h_share:.1f}% игр)" if h_share is not None else ""
+                    mr_s = f" · Основная роль: {main_role}" if main_role else ""
+                    tip = f"{r.hero_name} — вне профильной роли{sh_s}{mr_s}\nМатчи: {r.match_count:,} · WR {r.win_rate:.1f}%".replace(",", " ")
+                else:
+                    tip = (
+                        f"{r.hero_name} (Тир {t_k})\n"
+                        f"WR: {r.win_rate:.2f}% · Матчи: {r.match_count:,} · PR: {r.pick_rate:.2f}% · Тренд 3д: {sign}{r.win_rate_delta:.2f}%"
+                    ).replace(",", " ")
+
+                tile = TierHeroTile(
+                    row=r,
+                    icons=self.icons,
+                    is_off_role=is_off,
+                    selected=(r.hero_id == self._selected_hero_id),
+                    tooltip=tip,
+                )
+                tile.clicked.connect(self._on_tier_tile_clicked)
+                self._tier_tiles[r.hero_id] = tile
+                grid.addWidget(tile, i // cols_per_row, i % cols_per_row)
+
+            grid.setColumnStretch(cols_per_row, 1)
+            b_lay.addWidget(grid_host, 1)
+            w_lay.addWidget(band)
+
+        w_lay.addStretch(1)
+        self.tierlist_scroll.setWidget(wrapper)
