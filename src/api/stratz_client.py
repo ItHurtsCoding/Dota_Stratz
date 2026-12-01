@@ -238,8 +238,13 @@ class StratzClient:
               bottomLaneOutcome
               winRates
               radiantNetworthLeads
+              radiantExperienceLeads
               players {{
                 steamAccountId
+                steamAccount {{
+                  name
+                  seasonRank
+                }}
                 isRadiant
                 isVictory
                 heroId

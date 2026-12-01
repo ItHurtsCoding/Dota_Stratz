@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
 )
 
 from src.config import (
+    APP_VERSION,
     DB_PATH,
     IMAGES_DIR,
     STRATZ_LIMIT_PER_DAY,
@@ -43,7 +44,7 @@ class SettingsPage(QWidget):
         root.setContentsMargins(20, 18, 20, 18)
         root.setSpacing(14)
 
-        title = QLabel("Настройки и диагностика")
+        title = QLabel(f"Настройки и диагностика · v{APP_VERSION}")
         title.setObjectName("SectionTitle")
         root.addWidget(title)
 

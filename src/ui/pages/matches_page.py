@@ -23,32 +23,15 @@ from PySide6.QtWidgets import (
 from src.config import GAME_MODES, GAME_MODES_BY_CODE, format_relative_time, format_season_rank
 from src.database.db import DatabaseManager
 from src.models.domain import TeamMatch, TeamMatchPlayer
-from src.ui.icon_cache import HERO_ICON_SIZE, IconCache
+from src.ui.icon_cache import IconCache
+from src.ui.match_widgets import (
+    LANE_BADGE_SPEC,
+    LeadGraphWidget,
+    LanesOutcomeDelegate,
+    MatchPlayerColumnCard,
+    draw_award_badge_pixmap,
+)
 from src.ui.pages.team_page import TeamRosterDialog
-
-LANE_LABELS: dict[str, tuple[str, str, str]] = {
-    # code -> (short_table, full_ru, color_hex)
-    "STOMP": ("++", "Стомп", "#2ea043"),
-    "WIN": ("+", "Выигр.", "#56e37a"),
-    "TIE": ("=", "Ничья", "#8fa4be"),
-    "LOSS": ("-", "Проигр.", "#e06c60"),
-    "STOMPED": ("--", "Стомп врага", "#d94136"),
-    "UNKNOWN": ("?", "Нет данных", "#607085"),
-}
-
-POS_SHORT: dict[str, str] = {
-    "POSITION_1": "Pos 1",
-    "POSITION_2": "Pos 2",
-    "POSITION_3": "Pos 3",
-    "POSITION_4": "Pos 4",
-    "POSITION_5": "Pos 5",
-}
-
-AWARD_LABELS: dict[str, str] = {
-    "MVP": "MVP",
-    "TOP_CORE": "TOP CORE",
-    "TOP_SUPPORT": "TOP SUP",
-}
 
 VERDICT_COLORS: dict[str, str] = {
     "Проиграли из-за пика": "#d299ff",
@@ -60,6 +43,15 @@ VERDICT_COLORS: dict[str, str] = {
     "Стомп линий": "#56e37a",
     "Перепикали": "#58c4dc",
     "Уверенная победа": "#56e37a",
+}
+
+LANE_OUTCOME_PHRASES: dict[str, tuple[str, str]] = {
+    "STOMP": ("Разгром от нашей команды", "#56e37a"),
+    "WIN": ("Победа на линии", "#56e37a"),
+    "TIE": ("Ничья на линии", "#9fb1c7"),
+    "LOSS": ("Поражение на линии", "#ff7b7b"),
+    "STOMPED": ("Разгром от оппонентов", "#ff5e5e"),
+    "UNKNOWN": ("Нет данных", "#6e7f96"),
 }
 
 
@@ -80,12 +72,31 @@ def _fmt_signed_k(val: int | None) -> str:
     if val is None:
         return "—"
     if abs(val) >= 1000:
-        return f"{val / 1000.0:+.1f}k"
+        return f"{val / 1000.0:+.1f} тыс."
     return f"{val:+d}"
 
 
+def _player_map_lane(p: TeamMatchPlayer) -> str:
+    """Переводит STRATZ lane (SAFE_LANE / MID_LANE / OFF_LANE) в географическую линию карты (TOP / MID / BOT)."""
+    lane = (p.lane or "").upper()
+    if lane == "MID_LANE":
+        return "MID"
+    if lane == "SAFE_LANE":
+        return "BOT" if p.is_radiant else "TOP"
+    if lane == "OFF_LANE":
+        return "TOP" if p.is_radiant else "BOT"
+    # Фоллбэк по позиции, если lane пустой
+    if p.position == "POSITION_2":
+        return "MID"
+    if p.position in ("POSITION_1", "POSITION_5"):
+        return "BOT" if p.is_radiant else "TOP"
+    if p.position in ("POSITION_3", "POSITION_4"):
+        return "TOP" if p.is_radiant else "BOT"
+    return ""
+
+
 class MatchesPage(QWidget):
-    """Вкладка 4: Проанализированные матчи STRATZ для нашей команды (пик vs линии vs импакт)."""
+    """Вкладка 4: Матчи команды — «Кто играл?», цветные линии, 5v5 Противостояние, график NW/XP и разбор линий."""
 
     request_sync_matches = Signal()
     team_changed = Signal()
@@ -98,6 +109,7 @@ class MatchesPage(QWidget):
         self.icons = icons
         self._matches_by_id: dict[int, TeamMatch] = {}
         self._selected_match_id: int | None = None
+        self._selected_player_sid: int | None = None
         self._cooldown_left = 0
         self._cooldown_timer = QTimer(self)
         self._cooldown_timer.setInterval(1000)
@@ -106,10 +118,10 @@ class MatchesPage(QWidget):
 
     def _build_ui(self) -> None:
         root = QVBoxLayout(self)
-        root.setContentsMargins(18, 14, 18, 14)
+        root.setContentsMargins(16, 12, 16, 12)
         root.setSpacing(10)
 
-        # Верхний заголовок
+        # Верхняя строка: заголовок + кнопки
         hdr = QHBoxLayout()
         title_col = QVBoxLayout()
         title_col.setSpacing(2)
@@ -132,12 +144,12 @@ class MatchesPage(QWidget):
         hdr.addWidget(self.sync_matches_btn)
         root.addLayout(hdr)
 
-        # Панель фильтров (только локальная SQLite — 0 квот)
+        # Панель фильтров (0 квот — локальная БД)
         flt = QHBoxLayout()
         flt.setSpacing(10)
 
         self.player_filter = QComboBox()
-        self.player_filter.setMinimumWidth(210)
+        self.player_filter.setMinimumWidth(195)
         self.player_filter.currentIndexChanged.connect(self._reload_list_only)
 
         self.mode_filter = QComboBox()
@@ -146,106 +158,53 @@ class MatchesPage(QWidget):
             self.mode_filter.addItem(gm.label, gm.code)
         self.mode_filter.currentIndexChanged.connect(self._reload_list_only)
 
-        self.sync_hint_lbl = QLabel("Обновляется только вручную по кнопке — квота STRATZ не тратится впустую")
-        self.sync_hint_lbl.setObjectName("MutedLabel")
+        legend_lbl = QLabel("Линии (Т/М/Б): В+ стомп · В победа · Н ничья · П пораж. · П- разгром")
+        legend_lbl.setObjectName("MutedLabel")
 
-        flt.addWidget(QLabel("Фильтр:"))
+        flt.addWidget(QLabel("Игрок:"))
         flt.addWidget(self.player_filter)
         flt.addWidget(QLabel("Режим:"))
         flt.addWidget(self.mode_filter)
         flt.addStretch(1)
-        flt.addWidget(self.sync_hint_lbl)
+        flt.addWidget(legend_lbl)
         root.addLayout(flt)
 
-        # Сплиттер: слева список матчей, справа глубокий разбор выбранного матча
+        # Основной сплиттер: слева список матчей, справа полноценный разбор (Противостояние 5v5 + График + Линии)
         splitter = QSplitter(Qt.Orientation.Horizontal)
 
         # --- Левая таблица матчей ---
         self.table = QTableWidget(0, 5)
-        self.table.setHorizontalHeaderLabels(["Итог", "Наши игроки", "Вердикт", "Линии (Т/М/Б)", "Длит."])
-        self.table.setIconSize(HERO_ICON_SIZE)
+        self.table.setHorizontalHeaderLabels(["Итог", "Кто играл?", "Вердикт", "Линии", "Длит."])
         self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         self.table.setSelectionMode(QTableWidget.SelectionMode.SingleSelection)
         self.table.setAlternatingRowColors(True)
         self.table.setWordWrap(False)
         self.table.verticalHeader().setVisible(False)
-        self.table.verticalHeader().setDefaultSectionSize(38)
+        self.table.verticalHeader().setDefaultSectionSize(36)
+        self.table.setItemDelegateForColumn(3, LanesOutcomeDelegate(self.table))
 
         th = self.table.horizontalHeader()
-        th.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        th.setSectionResizeMode(0, QHeaderView.ResizeMode.Fixed)
+        self.table.setColumnWidth(0, 54)
         th.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
         th.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
-        th.setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
-        th.setSectionResizeMode(4, QHeaderView.ResizeMode.ResizeToContents)
+        th.setSectionResizeMode(3, QHeaderView.ResizeMode.Fixed)
+        self.table.setColumnWidth(3, 94)
+        th.setSectionResizeMode(4, QHeaderView.ResizeMode.Fixed)
+        self.table.setColumnWidth(4, 54)
         self.table.itemSelectionChanged.connect(self._on_match_selected)
 
-        # --- Правая панель: разбор выбранного матча ---
-        detail_panel = QFrame()
-        detail_panel.setObjectName("Card")
-        detail_panel.setMinimumWidth(520)
-        d_lay = QVBoxLayout(detail_panel)
-        d_lay.setContentsMargins(14, 12, 14, 12)
-        d_lay.setSpacing(10)
-
-        # Шапка вердикта
-        self.verdict_title_lbl = QLabel("Выберите матч слева")
-        self.verdict_title_lbl.setStyleSheet(
-            'font-family: "Exo 2", "Manrope", sans-serif; font-size: 17px; font-weight: 700; color: #f0f4f8;'
-        )
-        self.match_meta_lbl = QLabel("Нажмите «Загрузить матчи», чтобы получить свежий разбор из STRATZ")
-        self.match_meta_lbl.setObjectName("MutedLabel")
-        self.verdict_reason_lbl = QLabel("")
-        self.verdict_reason_lbl.setStyleSheet("color: #c5d2e2; font-size: 12px; font-weight: 600;")
-
-        d_lay.addWidget(self.verdict_title_lbl)
-        d_lay.addWidget(self.match_meta_lbl)
-        d_lay.addWidget(self.verdict_reason_lbl)
-
-        # 3 диагностические карточки: Пик (Драфт) | Линии (Т/М/Б) | Нетворс команды
-        diag_row = QHBoxLayout()
-        diag_row.setSpacing(8)
-
-        self.draft_card = self._make_diag_card("Драфт (Пик STRATZ)")
-        self.lanes_card = self._make_diag_card("Линии (Топ / Мид / Бот)")
-        self.nw_card = self._make_diag_card("Нетворс команды")
-
-        diag_row.addWidget(self.draft_card["frame"], 1)
-        diag_row.addWidget(self.lanes_card["frame"], 2)
-        diag_row.addWidget(self.nw_card["frame"], 1)
-        d_lay.addLayout(diag_row)
-
-        # Заголовок секции игроков команды
-        players_hdr = QLabel("Показатели игроков нашей команды")
-        players_hdr.setObjectName("StageTitle")
-        d_lay.addWidget(players_hdr)
-
-        # Скролл-список карточек игроков команды в этом матче
-        self.players_scroll = QScrollArea()
-        self.players_scroll.setWidgetResizable(True)
-        d_lay.addWidget(self.players_scroll, 1)
+        # --- Правая панель: скролл-область разбора выбранного матча ---
+        self.detail_scroll = QScrollArea()
+        self.detail_scroll.setWidgetResizable(True)
+        self.detail_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.detail_scroll.setMinimumWidth(700)
 
         splitter.addWidget(self.table)
-        splitter.addWidget(detail_panel)
-        splitter.setSizes([540, 600])
+        splitter.addWidget(self.detail_scroll)
+        splitter.setSizes([475, 735])
         root.addWidget(splitter, 1)
-
-    def _make_diag_card(self, title: str) -> dict[str, object]:
-        frame = QFrame()
-        frame.setObjectName("ItemChip")
-        lay = QVBoxLayout(frame)
-        lay.setContentsMargins(10, 8, 10, 8)
-        lay.setSpacing(3)
-        t = QLabel(title)
-        t.setObjectName("MutedLabel")
-        v = QLabel("—")
-        v.setStyleSheet('font-family: "Exo 2", "Manrope", sans-serif; font-size: 15px; font-weight: 700; color: #ffffff;')
-        s = QLabel("")
-        s.setObjectName("MutedLabel")
-        lay.addWidget(t)
-        lay.addWidget(v)
-        lay.addWidget(s)
-        return {"frame": frame, "value": v, "sub": s}
 
     def _open_add_player_dialog(self) -> None:
         dlg = TeamRosterDialog(self.db, prefill_slot=1, parent=self)
@@ -312,118 +271,142 @@ class MatchesPage(QWidget):
         mid = item.data(Qt.ItemDataRole.UserRole)
         if mid is not None:
             self._selected_match_id = int(mid)
+            self._selected_player_sid = None
             self._render_match_detail(self._matches_by_id.get(self._selected_match_id))
 
-    def _make_player_card(self, p: TeamMatchPlayer) -> QFrame:
+    def _on_player_card_clicked(self, player: TeamMatchPlayer) -> None:
+        self._selected_player_sid = player.steam_account_id
+        self._render_match_detail(self._matches_by_id.get(self._selected_match_id))
+
+    def _make_lane_matchup_card(
+        self,
+        lane_title: str,
+        outcome_code: str,
+        our_laners: list[TeamMatchPlayer],
+        enemy_laners: list[TeamMatchPlayer],
+    ) -> QFrame:
         card = QFrame()
         card.setObjectName("ItemChip")
-        card.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         lay = QVBoxLayout(card)
         lay.setContentsMargins(10, 8, 10, 8)
-        lay.setSpacing(6)
+        lay.setSpacing(5)
 
-        # Строка 1: Герой + Алиас + Позиция + Award + IMP
-        top = QHBoxLayout()
-        top.setSpacing(8)
+        # Строка 1: иконки героев наших против вражеских
+        heroes_row = QHBoxLayout()
+        heroes_row.setSpacing(4)
+        heroes_row.addStretch(1)
+        for p in our_laners[:3]:
+            lbl = QLabel()
+            lbl.setFixedSize(34, 20)
+            lbl.setScaledContents(True)
+            hp = self.icons.assets.get_hero_icon_path(p.hero_internal_name)
+            if hp:
+                lbl.setPixmap(QPixmap(str(hp)))
+            lbl.setToolTip(f"{p.alias_name} ({p.hero_name})")
+            heroes_row.addWidget(lbl)
 
-        hero_img = QLabel()
-        hero_img.setFixedSize(48, 28)
-        hero_img.setScaledContents(True)
-        h_path = self.icons.assets.get_hero_icon_path(p.hero_internal_name)
-        if h_path:
-            hero_img.setPixmap(QPixmap(str(h_path)))
+        vs_lbl = QLabel("против")
+        vs_lbl.setStyleSheet("color: #7d8ea6; font-size: 11px; padding: 0px 4px;")
+        heroes_row.addWidget(vs_lbl)
 
-        name_col = QVBoxLayout()
-        name_col.setSpacing(1)
-        pos_txt = POS_SHORT.get(p.position, "")
-        alias_lbl = QLabel(f"{p.alias_name}  ·  {p.hero_name}")
-        alias_lbl.setStyleSheet("font-weight: 700; font-size: 13px; color: #f0f4f8;")
-        sub_parts = [x for x in (p.persona_name, pos_txt) if x]
-        sub_lbl = QLabel(" · ".join(sub_parts))
-        sub_lbl.setStyleSheet("font-size: 11px; color: rgba(230, 237, 243, 0.55);")
-        name_col.addWidget(alias_lbl)
-        name_col.addWidget(sub_lbl)
+        for p in enemy_laners[:3]:
+            lbl = QLabel()
+            lbl.setFixedSize(34, 20)
+            lbl.setScaledContents(True)
+            hp = self.icons.assets.get_hero_icon_path(p.hero_internal_name)
+            if hp:
+                lbl.setPixmap(QPixmap(str(hp)))
+            lbl.setToolTip(f"{p.persona_name or p.alias_name} ({p.hero_name})")
+            heroes_row.addWidget(lbl)
+        heroes_row.addStretch(1)
+        lay.addLayout(heroes_row)
 
-        top.addWidget(hero_img, 0, Qt.AlignmentFlag.AlignVCenter)
-        top.addLayout(name_col, 1)
-
-        award_txt = AWARD_LABELS.get(p.award, "")
-        if award_txt:
-            aw_lbl = QLabel(award_txt)
-            aw_lbl.setFixedHeight(24)
-            aw_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            aw_lbl.setStyleSheet(
-                "background-color: #2f2814; color: #f0b429; border: 1px solid #f0b429; "
-                "border-radius: 4px; padding: 0px 7px; font-size: 11px; font-weight: 700;"
-            )
-            top.addWidget(aw_lbl, 0, Qt.AlignmentFlag.AlignVCenter)
-
-        imp_bg = "#173323" if p.imp >= 5 else ("#351a1d" if p.imp <= -5 else "#1f2a38")
-        imp_fg = "#56e37a" if p.imp >= 5 else ("#ff7b7b" if p.imp <= -5 else "#c5d2e2")
-        imp_lbl = QLabel(f"IMP {p.imp:+d}")
-        imp_lbl.setFixedHeight(24)
-        imp_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        imp_lbl.setStyleSheet(
-            f'font-family: "Exo 2", "Manrope", sans-serif; background-color: {imp_bg}; color: {imp_fg}; '
-            f"border-radius: 5px; padding: 0px 8px; font-size: 12px; font-weight: 700;"
-        )
-        top.addWidget(imp_lbl, 0, Qt.AlignmentFlag.AlignVCenter)
-        lay.addLayout(top)
-
-        # Строка 2: Ключевые статы (KDA, Нетворс/GPM, Крипы, Урон по героям/вышкам)
-        stats_lbl = QLabel(
-            f"K/D/A: {p.kills}/{p.deaths}/{p.assists}   ·   "
-            f"NW: {_fmt_k(p.networth)} ({p.gpm} GPM / {p.xpm} XPM)   ·   "
-            f"Крипы: {p.last_hits}/{p.denies}   ·   "
-            f"Урон: {_fmt_k(p.hero_damage)} (Вышки: {_fmt_k(p.tower_damage)})"
-        )
-        stats_lbl.setStyleSheet("color: #a9bad0; font-size: 12px;")
-        stats_lbl.setWordWrap(True)
-        lay.addWidget(stats_lbl)
-
-        # Строка 3: Иконки предметов (6 слотов)
-        if p.item_internal_names:
-            items_row = QHBoxLayout()
-            items_row.setSpacing(5)
-            for iname in p.item_internal_names[:6]:
-                ilbl = QLabel()
-                ilbl.setFixedSize(34, 24)
-                ilbl.setScaledContents(True)
-                ipath = self.icons.assets.get_item_icon_path(iname)
-                if ipath:
-                    ilbl.setPixmap(QPixmap(str(ipath)))
-                    items_row.addWidget(ilbl)
-            items_row.addStretch(1)
-            lay.addLayout(items_row)
+        # Строка 2: исход линии + название линии
+        phrase, col_hex = LANE_OUTCOME_PHRASES.get(outcome_code, LANE_OUTCOME_PHRASES["UNKNOWN"])
+        res_lbl = QLabel(f"{phrase}  ·  {lane_title}")
+        res_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        res_lbl.setStyleSheet(f"color: {col_hex}; font-size: 11px; font-weight: 700;")
+        lay.addWidget(res_lbl)
 
         return card
 
+    def _make_selected_player_bar(self, p: TeamMatchPlayer) -> QFrame:
+        bar = QFrame()
+        bar.setObjectName("ItemChip")
+        lay = QHBoxLayout(bar)
+        lay.setContentsMargins(10, 7, 10, 7)
+        lay.setSpacing(10)
+
+        h_img = QLabel()
+        h_img.setFixedSize(44, 26)
+        h_img.setScaledContents(True)
+        hp = self.icons.assets.get_hero_icon_path(p.hero_internal_name)
+        if hp:
+            h_img.setPixmap(QPixmap(str(hp)))
+        lay.addWidget(h_img)
+
+        who = p.alias_name if p.is_our_stack else (p.persona_name or p.alias_name)
+        tag = "Наш игрок" if p.is_our_stack else ("Союзник" if p.is_radiant == self._matches_by_id[p.match_id].team_is_radiant else "Оппонент")
+        info_col = QVBoxLayout()
+        info_col.setSpacing(1)
+        top_txt = QLabel(f"{who} · {p.hero_name} ({tag})")
+        top_txt.setStyleSheet("font-size: 12px; font-weight: 700; color: #f0f4f8;")
+        sub_txt = QLabel(
+            f"K/D/A: {p.kills}/{p.deaths}/{p.assists} · GPM/XPM: {p.gpm}/{p.xpm} · "
+            f"Крипы: {p.last_hits}/{p.denies} · Урон: {_fmt_k(p.hero_damage)} (Вышки: {_fmt_k(p.tower_damage)})"
+        )
+        sub_txt.setStyleSheet("font-size: 11px; color: #9fb0c7;")
+        info_col.addWidget(top_txt)
+        info_col.addWidget(sub_txt)
+        lay.addLayout(info_col, 1)
+
+        if p.award in ("MVP", "TOP_CORE", "TOP_SUPPORT"):
+            aw = QLabel()
+            aw.setFixedSize(20, 20)
+            aw.setPixmap(draw_award_badge_pixmap(p.award, 20))
+            lay.addWidget(aw)
+
+        # Предметы игрока (6 слотов)
+        for iname in p.item_internal_names[:6]:
+            ilbl = QLabel()
+            ilbl.setFixedSize(32, 23)
+            ilbl.setScaledContents(True)
+            ip = self.icons.assets.get_item_icon_path(iname)
+            if ip:
+                ilbl.setPixmap(QPixmap(str(ip)))
+                lay.addWidget(ilbl)
+
+        return bar
+
     def _render_match_detail(self, match: TeamMatch | None) -> None:
-        container = QWidget()
-        container.setStyleSheet("background-color: transparent;")
-        p_layout = QVBoxLayout(container)
-        p_layout.setContentsMargins(0, 0, 4, 0)
-        p_layout.setSpacing(8)
+        container = QFrame()
+        container.setObjectName("Card")
+        lay = QVBoxLayout(container)
+        lay.setContentsMargins(14, 12, 14, 12)
+        lay.setSpacing(10)
 
         if match is None:
-            self.verdict_title_lbl.setText("Нет выбранного матча")
-            self.match_meta_lbl.setText("Нажмите «Загрузить матчи (1 запрос)», чтобы загрузить последние игры команды.")
-            self.verdict_reason_lbl.setText("")
-            self.draft_card["value"].setText("—")
-            self.draft_card["sub"].setText("")
-            self.lanes_card["value"].setText("—")
-            self.lanes_card["sub"].setText("")
-            self.nw_card["value"].setText("—")
-            self.nw_card["sub"].setText("")
-            p_layout.addStretch(1)
-            self.players_scroll.setWidget(container)
+            empty = QLabel("Выберите матч слева или нажмите «Загрузить матчи (1 запрос)».")
+            empty.setObjectName("MutedLabel")
+            empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            lay.addStretch(1)
+            lay.addWidget(empty)
+            lay.addStretch(1)
+            self.detail_scroll.setWidget(container)
             return
 
+        # -------- 1. Шапка матча: Вердикт + Драфт (Сильный/Слабый пик) --------
+        head_row = QHBoxLayout()
+        head_row.setSpacing(10)
+
+        left_head = QVBoxLayout()
+        left_head.setSpacing(2)
+
         res_word = "ПОБЕДА" if match.is_victory else "ПОРАЖЕНИЕ"
-        v_color = VERDICT_COLORS.get(match.verdict_tag, "#56e37a" if match.is_victory else "#ff7b7b")
-        self.verdict_title_lbl.setText(f"{res_word}  ·  {match.verdict_tag}")
-        self.verdict_title_lbl.setStyleSheet(
-            f'font-family: "Exo 2", "Manrope", sans-serif; font-size: 17px; font-weight: 700; color: {v_color};'
+        v_col = VERDICT_COLORS.get(match.verdict_tag, "#56e37a" if match.is_victory else "#ff7b7b")
+        v_lbl = QLabel(f"{res_word}  ·  {match.verdict_tag}")
+        v_lbl.setStyleSheet(
+            f'font-family: "Exo 2", "Manrope", sans-serif; font-size: 17px; font-weight: 700; color: {v_col};'
         )
 
         mode_lbl = (
@@ -431,56 +414,164 @@ class MatchesPage(QWidget):
             if match.game_mode in GAME_MODES_BY_CODE
             else match.game_mode
         )
-        side_lbl = "Radiant" if match.team_is_radiant else "Dire"
+        side_lbl = "Свет (Radiant)" if match.team_is_radiant else "Тьма (Dire)"
         dt_lbl = (
             datetime.fromtimestamp(match.start_timestamp, tz=timezone.utc).astimezone().strftime("%d.%m в %H:%M")
             if match.start_timestamp
             else ""
         )
         rank_lbl = format_season_rank(match.actual_rank)
-        self.match_meta_lbl.setText(
+        meta_lbl = QLabel(
             f"Матч #{match.match_id} · {mode_lbl} · {side_lbl} · {_fmt_duration(match.duration_seconds)} · {rank_lbl} · {dt_lbl}"
         )
-        self.verdict_reason_lbl.setText(f"Диагноз: {match.verdict_reason}" if match.verdict_reason else "")
+        meta_lbl.setObjectName("MutedLabel")
 
-        # Карточка 1: Драфт (Пик)
+        summary_line = QLabel(f"Разбор: {match.verdict_reason}" if match.verdict_reason else "")
+        summary_line.setStyleSheet("color: #c5d2e2; font-size: 12px; font-weight: 600;")
+
+        left_head.addWidget(v_lbl)
+        left_head.addWidget(meta_lbl)
+        if match.verdict_reason:
+            left_head.addWidget(summary_line)
+        head_row.addLayout(left_head, 1)
+
+        # Компактная плашка «Драфт (Пик)» справа в шапке
+        draft_box = QFrame()
+        draft_box.setObjectName("ItemChip")
+        d_lay = QVBoxLayout(draft_box)
+        d_lay.setContentsMargins(12, 6, 12, 6)
+        d_lay.setSpacing(1)
+        d_t = QLabel("Драфт (Пик)")
+        d_t.setObjectName("MutedLabel")
+        d_t.setAlignment(Qt.AlignmentFlag.AlignCenter)
         if match.draft_wr_pct is not None:
-            d_col = "#56e37a" if match.draft_wr_pct >= 52.0 else ("#ff7b7b" if match.draft_wr_pct < 46.0 else "#f0b429")
+            dc = "#56e37a" if match.draft_wr_pct >= 53.0 else ("#ff7b7b" if match.draft_wr_pct < 46.0 else "#f0b429")
             d_note = "Сильный пик" if match.draft_wr_pct >= 53.0 else ("Слабый пик" if match.draft_wr_pct < 46.0 else "Ровный пик")
-            self.draft_card["value"].setText(f"{match.draft_wr_pct:.0f}% WR")
-            self.draft_card["value"].setStyleSheet(
-                f'font-family: "Exo 2", "Manrope", sans-serif; font-size: 16px; font-weight: 700; color: {d_col};'
-            )
-            self.draft_card["sub"].setText(d_note)
+            d_v = QLabel(f"{match.draft_wr_pct:.0f}% · {d_note}")
+            d_v.setStyleSheet(f'font-family: "Exo 2", "Manrope", sans-serif; font-size: 13px; font-weight: 700; color: {dc};')
         else:
-            self.draft_card["value"].setText("—")
-            self.draft_card["sub"].setText("Не оценен")
+            d_v = QLabel("Не оценен")
+            d_v.setObjectName("MutedLabel")
+        d_v.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        d_lay.addWidget(d_t)
+        d_lay.addWidget(d_v)
+        head_row.addWidget(draft_box)
+        lay.addLayout(head_row)
 
-        # Карточка 2: Линии (Топ / Мид / Бот)
-        t_s, t_ru, _ = LANE_LABELS.get(match.top_lane, LANE_LABELS["UNKNOWN"])
-        m_s, m_ru, _ = LANE_LABELS.get(match.mid_lane, LANE_LABELS["UNKNOWN"])
-        b_s, b_ru, _ = LANE_LABELS.get(match.bot_lane, LANE_LABELS["UNKNOWN"])
-        self.lanes_card["value"].setText(f"Т: {t_ru}  ·  М: {m_ru}  ·  Б: {b_ru}")
-        self.lanes_card["value"].setStyleSheet(
-            'font-family: "Exo 2", "Manrope", sans-serif; font-size: 13px; font-weight: 700; color: #f0f4f8;'
+        # -------- 2. «Противостояние»: 5 союзников (включая наш стак) против 5 оппонентов --------
+        all_p = match.all_players if match.all_players else match.players
+        allies = [p for p in all_p if p.is_radiant == match.team_is_radiant]
+        enemies = [p for p in all_p if p.is_radiant != match.team_is_radiant]
+
+        # Выбираем игрока для нижней строки подробностей (по умолчанию первый наш игрок)
+        selected_player: TeamMatchPlayer | None = None
+        if self._selected_player_sid is not None:
+            selected_player = next((p for p in all_p if p.steam_account_id == self._selected_player_sid), None)
+        if selected_player is None:
+            selected_player = next((p for p in allies if p.is_our_stack), allies[0] if allies else None)
+            if selected_player:
+                self._selected_player_sid = selected_player.steam_account_id
+
+        vs_hdr = QHBoxLayout()
+        t_left = QLabel("Противостояние (5 vs 5)")
+        t_left.setObjectName("StageTitle")
+        t_hint = QLabel("Золотая рамка = наш стак · клик по карточке = предметы и урон")
+        t_hint.setObjectName("MutedLabel")
+        vs_hdr.addWidget(t_left)
+        vs_hdr.addStretch(1)
+        vs_hdr.addWidget(t_hint)
+        lay.addLayout(vs_hdr)
+
+        cards_row = QHBoxLayout()
+        cards_row.setSpacing(3)
+
+        for p in allies[:5]:
+            card = MatchPlayerColumnCard(p, self.icons, is_ally_side=True, selected=(p == selected_player))
+            card.clicked.connect(self._on_player_card_clicked)
+            cards_row.addWidget(card, 1)
+
+        if enemies:
+            vs_mid = QLabel("vs")
+            vs_mid.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            vs_mid.setFixedWidth(18)
+            vs_mid.setStyleSheet('font-family: "Exo 2", sans-serif; color: #7e90a8; font-size: 11px; font-weight: 700;')
+            cards_row.addWidget(vs_mid)
+
+            for p in enemies[:5]:
+                card = MatchPlayerColumnCard(p, self.icons, is_ally_side=False, selected=(p == selected_player))
+                card.clicked.connect(self._on_player_card_clicked)
+                cards_row.addWidget(card, 1)
+        else:
+            no_en = QLabel("Нажмите «Загрузить матчи»,\nчтобы подтянуть всех 10 игроков")
+            no_en.setObjectName("MutedLabel")
+            no_en.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            cards_row.addWidget(no_en, 2)
+
+        lay.addLayout(cards_row)
+
+        # Полоса деталей выбранного игрока (предметы + GPM/крипы/урон)
+        if selected_player is not None:
+            lay.addWidget(self._make_selected_player_bar(selected_player))
+
+        # -------- 3. Нижний блок (как на STRATZ): График NW/XP слева + 3 карточки линий справа --------
+        bottom_row = QHBoxLayout()
+        bottom_row.setSpacing(10)
+
+        # Левая часть: График Общей ценности и Опыта
+        graph_card = QFrame()
+        graph_card.setObjectName("ItemChip")
+        g_lay = QVBoxLayout(graph_card)
+        g_lay.setContentsMargins(10, 8, 10, 8)
+        g_lay.setSpacing(6)
+
+        g_top = QHBoxLayout()
+        our_side_lbl = QLabel("Наша команда")
+        our_side_lbl.setStyleSheet("color: #56e37a; font-weight: 700; font-size: 12px;")
+        nw_pill = QLabel(f"NW: {_fmt_signed_k(match.nw_lead_end)}")
+        nw_pill.setStyleSheet(
+            "background-color: #242112; color: #f0b429; border: 1px solid #635320; "
+            "border-radius: 4px; padding: 1px 7px; font-size: 11px; font-weight: 700;"
         )
-        self.lanes_card["sub"].setText(f"Схема: {t_s} / {m_s} / {b_s}")
-
-        # Карточка 3: Нетворс
-        nw10_txt = _fmt_signed_k(match.nw_lead_10m)
-        nw_end_txt = _fmt_signed_k(match.nw_lead_end)
-        nw_col = "#56e37a" if (match.nw_lead_10m or 0) >= 1000 else ("#ff7b7b" if (match.nw_lead_10m or 0) <= -1000 else "#e6edf3")
-        self.nw_card["value"].setText(f"10м: {nw10_txt}")
-        self.nw_card["value"].setStyleSheet(
-            f'font-family: "Exo 2", "Manrope", sans-serif; font-size: 16px; font-weight: 700; color: {nw_col};'
+        xp_pill = QLabel(f"XP: {_fmt_signed_k(match.xp_lead_end)}")
+        xp_pill.setStyleSheet(
+            "background-color: #1b2430; color: #dce6f2; border: 1px solid #37495f; "
+            "border-radius: 4px; padding: 1px 7px; font-size: 11px; font-weight: 700;"
         )
-        self.nw_card["sub"].setText(f"Финал: {nw_end_txt}")
+        en_side_lbl = QLabel("Оппоненты")
+        en_side_lbl.setStyleSheet("color: #ff7b7b; font-weight: 700; font-size: 12px;")
 
-        # Карточки игроков команды (чистая пересборка контейнера без наложений!)
-        for p in match.players:
-            p_layout.addWidget(self._make_player_card(p))
-        p_layout.addStretch(1)
-        self.players_scroll.setWidget(container)
+        g_top.addWidget(our_side_lbl)
+        g_top.addWidget(nw_pill)
+        g_top.addWidget(xp_pill)
+        g_top.addStretch(1)
+        g_top.addWidget(en_side_lbl)
+        g_lay.addLayout(g_top)
+
+        g_lay.addWidget(LeadGraphWidget(match.nw_leads, match.xp_leads), 1)
+
+        g_leg = QLabel("Зеленая/красная область — Общая ценность (NW)   ·   Светлая линия — Опыт (XP)")
+        g_leg.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        g_leg.setStyleSheet("color: #7d8ea6; font-size: 10px;")
+        g_lay.addWidget(g_leg)
+
+        # Правая часть: 3 карточки линий (Верхняя / Центральная / Нижняя) с иконками героев
+        lanes_col = QVBoxLayout()
+        lanes_col.setSpacing(6)
+        lane_defs = [
+            ("TOP", "Верхняя линия", match.top_lane),
+            ("MID", "Центральная линия", match.mid_lane),
+            ("BOT", "Нижняя линия", match.bot_lane),
+        ]
+        for l_key, l_title, outcome in lane_defs:
+            our_l = [p for p in allies if _player_map_lane(p) == l_key]
+            en_l = [p for p in enemies if _player_map_lane(p) == l_key]
+            lanes_col.addWidget(self._make_lane_matchup_card(l_title, outcome, our_l, en_l))
+
+        bottom_row.addWidget(graph_card, 13)
+        bottom_row.addLayout(lanes_col, 9)
+        lay.addLayout(bottom_row, 1)
+
+        self.detail_scroll.setWidget(container)
 
     def refresh_from_db(self, _game_mode: str = "", rebuild_players: bool = True) -> None:
         if rebuild_players:
@@ -507,6 +598,7 @@ class MatchesPage(QWidget):
             f"Обновлено: {format_relative_time(last_ts)}"
         )
 
+        self.table.blockSignals(True)
         self.table.setRowCount(len(matches))
         for i, m in enumerate(matches):
             res_item = QTableWidgetItem("WIN" if m.is_victory else "LOSS")
@@ -514,20 +606,23 @@ class MatchesPage(QWidget):
             res_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
             res_item.setForeground(QColor("#56e37a" if m.is_victory else "#ff7b7b"))
 
+            # «Кто играл?» — без иконок героев, только состав
             names = ", ".join(p.alias_name for p in m.players)
             if len(m.players) >= 2:
                 names = f"({len(m.players)}) {names}"
-            lead_icon = self.icons.hero_icon(m.players[0].hero_internal_name) if m.players else self.icons.hero_icon("")
-            pl_item = QTableWidgetItem(lead_icon, names)
+            pl_item = QTableWidgetItem(names)
+            pl_item.setToolTip(names)
 
             v_item = QTableWidgetItem(m.verdict_tag)
             v_item.setForeground(QColor(VERDICT_COLORS.get(m.verdict_tag, "#e6edf3")))
 
-            t_s = LANE_LABELS.get(m.top_lane, LANE_LABELS["UNKNOWN"])[0]
-            m_s = LANE_LABELS.get(m.mid_lane, LANE_LABELS["UNKNOWN"])[0]
-            b_s = LANE_LABELS.get(m.bot_lane, LANE_LABELS["UNKNOWN"])[0]
-            lanes_item = QTableWidgetItem(f"{t_s} / {m_s} / {b_s}")
-            lanes_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+            # Цветные пилюли линий (В+ / В / Н / П / П-)
+            lanes_item = QTableWidgetItem("")
+            lanes_item.setData(Qt.ItemDataRole.UserRole, (m.top_lane, m.mid_lane, m.bot_lane))
+            t_ru = LANE_BADGE_SPEC.get(m.top_lane, LANE_BADGE_SPEC["UNKNOWN"])[1]
+            m_ru = LANE_BADGE_SPEC.get(m.mid_lane, LANE_BADGE_SPEC["UNKNOWN"])[1]
+            b_ru = LANE_BADGE_SPEC.get(m.bot_lane, LANE_BADGE_SPEC["UNKNOWN"])[1]
+            lanes_item.setToolTip(f"Топ: {t_ru}  |  Мид: {m_ru}  |  Бот: {b_ru}")
 
             dur_item = QTableWidgetItem(_fmt_duration(m.duration_seconds))
             dur_item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
@@ -537,13 +632,18 @@ class MatchesPage(QWidget):
             self.table.setItem(i, 2, v_item)
             self.table.setItem(i, 3, lanes_item)
             self.table.setItem(i, 4, dur_item)
+        self.table.blockSignals(False)
 
         if not matches:
             self._selected_match_id = None
+            self._selected_player_sid = None
             self._render_match_detail(None)
             return
 
         if self._selected_match_id not in self._matches_by_id:
             self._selected_match_id = matches[0].match_id
+            self._selected_player_sid = None
+            self.table.blockSignals(True)
             self.table.selectRow(0)
+            self.table.blockSignals(False)
         self._render_match_detail(self._matches_by_id.get(self._selected_match_id))

@@ -15,7 +15,14 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from src.config import APP_ICON_ICO, APP_ICON_PNG, GAME_MODES, format_relative_time, get_auto_sync_on_startup
+from src.config import (
+    APP_ICON_ICO,
+    APP_ICON_PNG,
+    APP_VERSION,
+    GAME_MODES,
+    format_relative_time,
+    get_auto_sync_on_startup,
+)
 from src.database.db import DatabaseManager
 from src.models.domain import SyncReport
 from src.services.asset_manager import AssetManager
@@ -47,8 +54,8 @@ class MainWindow(QMainWindow):
         self.icons = IconCache(self.assets)
         self._worker: SyncWorker | None = None
 
-        self.setWindowTitle("Dota 2 Meta & Team Tracker")
-        self.resize(1380, 840)
+        self.setWindowTitle(f"Dota 2 Meta & Team Tracker v{APP_VERSION}")
+        self.resize(1420, 860)
         load_app_fonts()
         self.setStyleSheet(DARK_STYLESHEET)
         for icon_path in (APP_ICON_ICO, APP_ICON_PNG):
@@ -122,7 +129,7 @@ class MainWindow(QMainWindow):
 
         sidebar = QFrame()
         sidebar.setObjectName("Sidebar")
-        sidebar.setFixedWidth(205)
+        sidebar.setFixedWidth(185)
         side_layout = QVBoxLayout(sidebar)
         side_layout.setContentsMargins(10, 14, 10, 12)
         side_layout.setSpacing(6)
@@ -149,7 +156,7 @@ class MainWindow(QMainWindow):
         side_layout.addWidget(settings_btn)
         self.nav_buttons.append(settings_btn)
 
-        attr_lbl = QLabel("Powered by STRATZ & Valve")
+        attr_lbl = QLabel(f"v{APP_VERSION} · STRATZ & Valve")
         attr_lbl.setObjectName("MutedLabel")
         attr_lbl.setContentsMargins(10, 6, 4, 0)
         side_layout.addWidget(attr_lbl)

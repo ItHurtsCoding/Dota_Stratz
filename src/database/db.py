@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import sqlite3
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -182,6 +183,9 @@ class DatabaseManager:
                     draft_wr_pct REAL,
                     nw_lead_10m INTEGER,
                     nw_lead_end INTEGER,
+                    xp_lead_end INTEGER,
+                    nw_leads_json TEXT NOT NULL DEFAULT '[]',
+                    xp_leads_json TEXT NOT NULL DEFAULT '[]',
                     top_lane TEXT NOT NULL DEFAULT 'UNKNOWN',
                     mid_lane TEXT NOT NULL DEFAULT 'UNKNOWN',
                     bot_lane TEXT NOT NULL DEFAULT 'UNKNOWN',
@@ -200,6 +204,9 @@ class DatabaseManager:
                     hero_id INTEGER NOT NULL,
                     is_radiant INTEGER NOT NULL DEFAULT 1,
                     is_victory INTEGER NOT NULL DEFAULT 0,
+                    is_our_stack INTEGER NOT NULL DEFAULT 0,
+                    persona_name TEXT NOT NULL DEFAULT '',
+                    season_rank INTEGER,
                     position TEXT NOT NULL DEFAULT '',
                     lane TEXT NOT NULL DEFAULT '',
                     imp INTEGER NOT NULL DEFAULT 0,
@@ -215,13 +222,12 @@ class DatabaseManager:
                     hero_damage INTEGER NOT NULL DEFAULT 0,
                     tower_damage INTEGER NOT NULL DEFAULT 0,
                     item_ids_csv TEXT NOT NULL DEFAULT '',
-                    PRIMARY KEY (match_id, steam_account_id),
-                    FOREIGN KEY (match_id) REFERENCES team_matches (match_id) ON DELETE CASCADE,
-                    FOREIGN KEY (steam_account_id) REFERENCES team_members (steam_account_id) ON DELETE CASCADE
+                    PRIMARY KEY (match_id, steam_account_id, hero_id),
+                    FOREIGN KEY (match_id) REFERENCES team_matches (match_id) ON DELETE CASCADE
                 );
                 """
             )
-            # Безопасная миграция существующей БД для слотов команды и выбранного героя
+            # Безопасная миграция team_members
             cols = {
                 row["name"]
                 for row in conn.execute("PRAGMA table_info(team_members)").fetchall()
@@ -235,6 +241,70 @@ class DatabaseManager:
             if "avatar_url" not in cols:
                 conn.execute(
                     "ALTER TABLE team_members ADD COLUMN avatar_url TEXT NOT NULL DEFAULT ''"
+                )
+
+            # Безопасная миграция team_matches (графики NW/XP)
+            tm_cols = {
+                row["name"]
+                for row in conn.execute("PRAGMA table_info(team_matches)").fetchall()
+            }
+            if "xp_lead_end" not in tm_cols:
+                conn.execute("ALTER TABLE team_matches ADD COLUMN xp_lead_end INTEGER")
+            if "nw_leads_json" not in tm_cols:
+                conn.execute("ALTER TABLE team_matches ADD COLUMN nw_leads_json TEXT NOT NULL DEFAULT '[]'")
+            if "xp_leads_json" not in tm_cols:
+                conn.execute("ALTER TABLE team_matches ADD COLUMN xp_leads_json TEXT NOT NULL DEFAULT '[]'")
+
+            # Безопасная миграция team_match_players (хранение всех 10 игроков без FK на team_members)
+            tmp_cols = {
+                row["name"]
+                for row in conn.execute("PRAGMA table_info(team_match_players)").fetchall()
+            }
+            if "is_our_stack" not in tmp_cols:
+                conn.executescript(
+                    """
+                    ALTER TABLE team_match_players RENAME TO team_match_players_old;
+                    CREATE TABLE team_match_players (
+                        match_id INTEGER NOT NULL,
+                        steam_account_id INTEGER NOT NULL,
+                        hero_id INTEGER NOT NULL,
+                        is_radiant INTEGER NOT NULL DEFAULT 1,
+                        is_victory INTEGER NOT NULL DEFAULT 0,
+                        is_our_stack INTEGER NOT NULL DEFAULT 0,
+                        persona_name TEXT NOT NULL DEFAULT '',
+                        season_rank INTEGER,
+                        position TEXT NOT NULL DEFAULT '',
+                        lane TEXT NOT NULL DEFAULT '',
+                        imp INTEGER NOT NULL DEFAULT 0,
+                        award TEXT NOT NULL DEFAULT '',
+                        kills INTEGER NOT NULL DEFAULT 0,
+                        deaths INTEGER NOT NULL DEFAULT 0,
+                        assists INTEGER NOT NULL DEFAULT 0,
+                        last_hits INTEGER NOT NULL DEFAULT 0,
+                        denies INTEGER NOT NULL DEFAULT 0,
+                        networth INTEGER NOT NULL DEFAULT 0,
+                        gpm INTEGER NOT NULL DEFAULT 0,
+                        xpm INTEGER NOT NULL DEFAULT 0,
+                        hero_damage INTEGER NOT NULL DEFAULT 0,
+                        tower_damage INTEGER NOT NULL DEFAULT 0,
+                        item_ids_csv TEXT NOT NULL DEFAULT '',
+                        PRIMARY KEY (match_id, steam_account_id, hero_id),
+                        FOREIGN KEY (match_id) REFERENCES team_matches (match_id) ON DELETE CASCADE
+                    );
+                    INSERT OR IGNORE INTO team_match_players (
+                        match_id, steam_account_id, hero_id, is_radiant, is_victory,
+                        is_our_stack, persona_name, season_rank, position, lane, imp, award,
+                        kills, deaths, assists, last_hits, denies, networth, gpm, xpm,
+                        hero_damage, tower_damage, item_ids_csv
+                    )
+                    SELECT
+                        match_id, steam_account_id, hero_id, is_radiant, is_victory,
+                        1, '', NULL, position, lane, imp, award,
+                        kills, deaths, assists, last_hits, denies, networth, gpm, xpm,
+                        hero_damage, tower_damage, item_ids_csv
+                    FROM team_match_players_old;
+                    DROP TABLE team_match_players_old;
+                    """
                 )
 
     # ------------------------------------------------------------------
@@ -1020,10 +1090,11 @@ class DatabaseManager:
                     INSERT INTO team_matches (
                         match_id, start_timestamp, duration_seconds, game_mode, actual_rank,
                         team_is_radiant, is_victory, is_parsed, draft_wr_pct,
-                        nw_lead_10m, nw_lead_end, top_lane, mid_lane, bot_lane,
+                        nw_lead_10m, nw_lead_end, xp_lead_end, nw_leads_json, xp_leads_json,
+                        top_lane, mid_lane, bot_lane,
                         verdict_tag, verdict_reason, avg_imp, updated_at
                     )
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(match_id) DO UPDATE SET
                         duration_seconds = excluded.duration_seconds,
                         game_mode = excluded.game_mode,
@@ -1034,6 +1105,9 @@ class DatabaseManager:
                         draft_wr_pct = excluded.draft_wr_pct,
                         nw_lead_10m = excluded.nw_lead_10m,
                         nw_lead_end = excluded.nw_lead_end,
+                        xp_lead_end = excluded.xp_lead_end,
+                        nw_leads_json = excluded.nw_leads_json,
+                        xp_leads_json = excluded.xp_leads_json,
                         top_lane = excluded.top_lane,
                         mid_lane = excluded.mid_lane,
                         bot_lane = excluded.bot_lane,
@@ -1054,6 +1128,9 @@ class DatabaseManager:
                         m.draft_wr_pct,
                         m.nw_lead_10m,
                         m.nw_lead_end,
+                        m.xp_lead_end,
+                        json.dumps(m.nw_leads),
+                        json.dumps(m.xp_leads),
                         m.top_lane,
                         m.mid_lane,
                         m.bot_lane,
@@ -1063,36 +1140,20 @@ class DatabaseManager:
                         now,
                     ),
                 )
-                for p in m.players:
+                players_to_save = m.all_players if m.all_players else m.players
+                conn.execute("DELETE FROM team_match_players WHERE match_id = ?", (m.match_id,))
+                for p in players_to_save:
                     csv_items = ",".join(str(i) for i in p.item_ids if i and i > 0)
                     conn.execute(
                         """
-                        INSERT INTO team_match_players (
+                        INSERT OR REPLACE INTO team_match_players (
                             match_id, steam_account_id, hero_id, is_radiant, is_victory,
+                            is_our_stack, persona_name, season_rank,
                             position, lane, imp, award, kills, deaths, assists,
                             last_hits, denies, networth, gpm, xpm,
                             hero_damage, tower_damage, item_ids_csv
                         )
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                        ON CONFLICT(match_id, steam_account_id) DO UPDATE SET
-                            hero_id = excluded.hero_id,
-                            is_radiant = excluded.is_radiant,
-                            is_victory = excluded.is_victory,
-                            position = excluded.position,
-                            lane = excluded.lane,
-                            imp = excluded.imp,
-                            award = excluded.award,
-                            kills = excluded.kills,
-                            deaths = excluded.deaths,
-                            assists = excluded.assists,
-                            last_hits = excluded.last_hits,
-                            denies = excluded.denies,
-                            networth = excluded.networth,
-                            gpm = excluded.gpm,
-                            xpm = excluded.xpm,
-                            hero_damage = excluded.hero_damage,
-                            tower_damage = excluded.tower_damage,
-                            item_ids_csv = excluded.item_ids_csv
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """,
                         (
                             m.match_id,
@@ -1100,6 +1161,9 @@ class DatabaseManager:
                             p.hero_id,
                             1 if p.is_radiant else 0,
                             1 if p.is_victory else 0,
+                            1 if p.is_our_stack else 0,
+                            p.persona_name,
+                            p.season_rank,
                             p.position,
                             p.lane,
                             p.imp,
@@ -1126,9 +1190,13 @@ class DatabaseManager:
         game_mode: str = "ALL",
         limit: int = 80,
     ) -> list[TeamMatch]:
-        """Возвращает сохраненные матчи команды с игроками нашей команды."""
+        """Возвращает сохраненные матчи команды (и всех 10 участников для противостояния)."""
         where_parts: list[str] = [
-            "EXISTS (SELECT 1 FROM team_match_players tmp0 WHERE tmp0.match_id = tm.match_id)"
+            """EXISTS (
+                SELECT 1 FROM team_match_players tmp0
+                JOIN team_members tm0 ON tm0.steam_account_id = tmp0.steam_account_id
+                WHERE tmp0.match_id = tm.match_id
+            )"""
         ]
         params: list[object] = []
 
@@ -1144,7 +1212,11 @@ class DatabaseManager:
 
         if party_only:
             where_parts.append(
-                "(SELECT COUNT(*) FROM team_match_players tmp2 WHERE tmp2.match_id = tm.match_id) >= 2"
+                """(
+                    SELECT COUNT(*) FROM team_match_players tmp2
+                    JOIN team_members tm2 ON tm2.steam_account_id = tmp2.steam_account_id
+                    WHERE tmp2.match_id = tm.match_id
+                ) >= 2"""
             )
 
         where_sql = " AND ".join(where_parts)
@@ -1171,19 +1243,30 @@ class DatabaseManager:
                 f"""
                 SELECT
                     tmp.*,
-                    COALESCE(tmem.custom_name, '') AS alias_name,
-                    COALESCE((
+                    tmem.custom_name AS member_alias,
+                    tmem.slot AS member_slot,
+                    COALESCE(NULLIF(tmp.persona_name, ''), (
                         SELECT persona_name FROM player_mode_stats pms
                         WHERE pms.steam_account_id = tmp.steam_account_id
                         ORDER BY updated_at DESC LIMIT 1
-                    ), '') AS persona_name,
+                    ), '') AS resolved_persona,
                     COALESCE(NULLIF(h.display_name, ''), NULLIF(h.ru_name, ''), 'Hero #' || tmp.hero_id) AS hero_name,
                     COALESCE(h.name, '') AS hero_internal_name
                 FROM team_match_players tmp
-                JOIN team_members tmem ON tmem.steam_account_id = tmp.steam_account_id
+                LEFT JOIN team_members tmem ON tmem.steam_account_id = tmp.steam_account_id
                 LEFT JOIN heroes h ON h.hero_id = tmp.hero_id
                 WHERE tmp.match_id IN ({placeholders})
-                ORDER BY CASE WHEN tmem.slot BETWEEN 1 AND 5 THEN tmem.slot ELSE 99 END ASC, tmp.imp DESC
+                ORDER BY
+                    CASE tmp.position
+                        WHEN 'POSITION_1' THEN 1
+                        WHEN 'POSITION_2' THEN 2
+                        WHEN 'POSITION_3' THEN 3
+                        WHEN 'POSITION_4' THEN 4
+                        WHEN 'POSITION_5' THEN 5
+                        ELSE 9
+                    END ASC,
+                    CASE WHEN tmem.slot BETWEEN 1 AND 5 THEN tmem.slot ELSE 99 END ASC,
+                    tmp.networth DESC
                 """,
                 match_ids,
             ).fetchall()
@@ -1193,45 +1276,66 @@ class DatabaseManager:
                 for r in conn.execute("SELECT item_id, name FROM items").fetchall()
             }
 
-        players_by_match: dict[int, list[TeamMatchPlayer]] = {}
+        all_players_by_match: dict[int, list[TeamMatchPlayer]] = {}
+        our_players_by_match: dict[int, list[TeamMatchPlayer]] = {}
+
         for pr in p_rows:
             mid = int(pr["match_id"])
             raw_csv = str(pr["item_ids_csv"] or "").strip()
             item_ids = [int(x) for x in raw_csv.split(",") if x.isdigit() and int(x) > 0]
             item_names = [item_name_map.get(iid, "") for iid in item_ids]
-            players_by_match.setdefault(mid, []).append(
-                TeamMatchPlayer(
-                    match_id=mid,
-                    steam_account_id=int(pr["steam_account_id"]),
-                    alias_name=str(pr["alias_name"] or pr["persona_name"] or pr["steam_account_id"]),
-                    persona_name=str(pr["persona_name"] or ""),
-                    hero_id=int(pr["hero_id"]),
-                    hero_name=str(pr["hero_name"]),
-                    hero_internal_name=str(pr["hero_internal_name"]),
-                    is_radiant=bool(pr["is_radiant"]),
-                    is_victory=bool(pr["is_victory"]),
-                    position=str(pr["position"] or ""),
-                    lane=str(pr["lane"] or ""),
-                    imp=int(pr["imp"] or 0),
-                    award=str(pr["award"] or ""),
-                    kills=int(pr["kills"] or 0),
-                    deaths=int(pr["deaths"] or 0),
-                    assists=int(pr["assists"] or 0),
-                    last_hits=int(pr["last_hits"] or 0),
-                    denies=int(pr["denies"] or 0),
-                    networth=int(pr["networth"] or 0),
-                    gpm=int(pr["gpm"] or 0),
-                    xpm=int(pr["xpm"] or 0),
-                    hero_damage=int(pr["hero_damage"] or 0),
-                    tower_damage=int(pr["tower_damage"] or 0),
-                    item_ids=item_ids,
-                    item_internal_names=item_names,
-                )
+
+            is_stack = pr["member_alias"] is not None
+            persona = str(pr["resolved_persona"] or "")
+            alias = str(pr["member_alias"]) if is_stack else (persona or f"Игрок #{pr['steam_account_id']}")
+
+            p_obj = TeamMatchPlayer(
+                match_id=mid,
+                steam_account_id=int(pr["steam_account_id"]),
+                alias_name=alias,
+                persona_name=persona,
+                hero_id=int(pr["hero_id"]),
+                hero_name=str(pr["hero_name"]),
+                hero_internal_name=str(pr["hero_internal_name"]),
+                is_radiant=bool(pr["is_radiant"]),
+                is_victory=bool(pr["is_victory"]),
+                position=str(pr["position"] or ""),
+                lane=str(pr["lane"] or ""),
+                imp=int(pr["imp"] or 0),
+                award=str(pr["award"] or ""),
+                kills=int(pr["kills"] or 0),
+                deaths=int(pr["deaths"] or 0),
+                assists=int(pr["assists"] or 0),
+                last_hits=int(pr["last_hits"] or 0),
+                denies=int(pr["denies"] or 0),
+                networth=int(pr["networth"] or 0),
+                gpm=int(pr["gpm"] or 0),
+                xpm=int(pr["xpm"] or 0),
+                hero_damage=int(pr["hero_damage"] or 0),
+                tower_damage=int(pr["tower_damage"] or 0),
+                item_ids=item_ids,
+                item_internal_names=item_names,
+                is_our_stack=is_stack,
+                season_rank=int(pr["season_rank"]) if pr["season_rank"] is not None else None,
             )
+            all_players_by_match.setdefault(mid, []).append(p_obj)
+            if is_stack:
+                our_players_by_match.setdefault(mid, []).append(p_obj)
 
         result: list[TeamMatch] = []
         for mr in m_rows:
             mid = int(mr["match_id"])
+            try:
+                nw_leads = [int(x) for x in json.loads(mr["nw_leads_json"] or "[]")]
+            except Exception:
+                nw_leads = []
+            try:
+                xp_leads = [int(x) for x in json.loads(mr["xp_leads_json"] or "[]")]
+            except Exception:
+                xp_leads = []
+
+            # Сортируем наших игроков по слоту команды (Pos 1 -> Pos 5) для столбца "Кто играл?"
+            our_list = our_players_by_match.get(mid, [])
             result.append(
                 TeamMatch(
                     match_id=mid,
@@ -1245,6 +1349,9 @@ class DatabaseManager:
                     draft_wr_pct=float(mr["draft_wr_pct"]) if mr["draft_wr_pct"] is not None else None,
                     nw_lead_10m=int(mr["nw_lead_10m"]) if mr["nw_lead_10m"] is not None else None,
                     nw_lead_end=int(mr["nw_lead_end"]) if mr["nw_lead_end"] is not None else None,
+                    xp_lead_end=int(mr["xp_lead_end"]) if mr["xp_lead_end"] is not None else None,
+                    nw_leads=nw_leads,
+                    xp_leads=xp_leads,
                     top_lane=str(mr["top_lane"] or "UNKNOWN"),
                     mid_lane=str(mr["mid_lane"] or "UNKNOWN"),
                     bot_lane=str(mr["bot_lane"] or "UNKNOWN"),
@@ -1252,7 +1359,8 @@ class DatabaseManager:
                     verdict_reason=str(mr["verdict_reason"] or ""),
                     avg_imp=float(mr["avg_imp"] or 0.0),
                     updated_at=str(mr["updated_at"] or ""),
-                    players=players_by_match.get(mid, []),
+                    players=our_list,
+                    all_players=all_players_by_match.get(mid, []),
                 )
             )
         return result

@@ -178,6 +178,8 @@ class TeamMatchPlayer:
     tower_damage: int
     item_ids: list[int] = field(default_factory=list)
     item_internal_names: list[str] = field(default_factory=list)
+    is_our_stack: bool = False
+    season_rank: int | None = None
 
 
 @dataclass
@@ -201,3 +203,7 @@ class TeamMatch:
     avg_imp: float
     updated_at: str = ""
     players: list[TeamMatchPlayer] = field(default_factory=list)
+    all_players: list[TeamMatchPlayer] = field(default_factory=list)
+    nw_leads: list[int] = field(default_factory=list)
+    xp_leads: list[int] = field(default_factory=list)
+    xp_lead_end: int | None = None

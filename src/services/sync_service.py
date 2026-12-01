@@ -610,58 +610,73 @@ class SyncService:
                 r0 = float(win_rates[0])
                 draft_wr_pct = round((r0 if team_is_radiant else (1.0 - r0)) * 100.0, 1)
 
-            nw_leads = m.get("radiantNetworthLeads") or []
+            nw_leads_raw = [int(x) for x in (m.get("radiantNetworthLeads") or [])]
+            xp_leads_raw = [int(x) for x in (m.get("radiantExperienceLeads") or [])]
+            # Нормализуем графики относительно стороны нашей команды (>0 = ведем мы, <0 = враги)
+            nw_leads = nw_leads_raw if team_is_radiant else [-x for x in nw_leads_raw]
+            xp_leads = xp_leads_raw if team_is_radiant else [-x for x in xp_leads_raw]
+
             nw_lead_10m: int | None = None
             nw_lead_end: int | None = None
+            xp_lead_end: int | None = None
             if nw_leads:
                 idx10 = 10 if len(nw_leads) > 10 else len(nw_leads) - 1
-                raw10 = int(nw_leads[idx10])
-                raw_end = int(nw_leads[-1])
-                nw_lead_10m = raw10 if team_is_radiant else -raw10
-                nw_lead_end = raw_end if team_is_radiant else -raw_end
+                nw_lead_10m = nw_leads[idx10]
+                nw_lead_end = nw_leads[-1]
+            if xp_leads:
+                xp_lead_end = xp_leads[-1]
 
             top_lane = normalize_lane_outcome(m.get("topLaneOutcome"), team_is_radiant)
             mid_lane = normalize_lane_outcome(m.get("midLaneOutcome"), team_is_radiant)
             bot_lane = normalize_lane_outcome(m.get("bottomLaneOutcome"), team_is_radiant)
 
-            team_player_objs: list[TeamMatchPlayer] = []
+            all_player_objs: list[TeamMatchPlayer] = []
+            our_player_objs: list[TeamMatchPlayer] = []
             imps: list[int] = []
-            for p in our_players_raw:
+
+            for p in all_players:
+                psid = int(p.get("steamAccountId") or 0)
+                is_stack = psid in team_ids
                 imp_val = int(p.get("imp") or 0)
-                imps.append(imp_val)
+                if is_stack:
+                    imps.append(imp_val)
+                s_acc = p.get("steamAccount") or {}
                 item_ids = [
                     int(p.get(f"item{i}Id") or 0)
                     for i in range(6)
                     if int(p.get(f"item{i}Id") or 0) > 0
                 ]
-                team_player_objs.append(
-                    TeamMatchPlayer(
-                        match_id=mid,
-                        steam_account_id=int(p["steamAccountId"]),
-                        alias_name="",
-                        persona_name="",
-                        hero_id=int(p.get("heroId") or 0),
-                        hero_name="",
-                        hero_internal_name="",
-                        is_radiant=bool(p.get("isRadiant")),
-                        is_victory=bool(p.get("isVictory")),
-                        position=str(p.get("position") or ""),
-                        lane=str(p.get("lane") or ""),
-                        imp=imp_val,
-                        award=str(p.get("award") or ""),
-                        kills=int(p.get("kills") or 0),
-                        deaths=int(p.get("deaths") or 0),
-                        assists=int(p.get("assists") or 0),
-                        last_hits=int(p.get("numLastHits") or 0),
-                        denies=int(p.get("numDenies") or 0),
-                        networth=int(p.get("networth") or 0),
-                        gpm=int(p.get("goldPerMinute") or 0),
-                        xpm=int(p.get("experiencePerMinute") or 0),
-                        hero_damage=int(p.get("heroDamage") or 0),
-                        tower_damage=int(p.get("towerDamage") or 0),
-                        item_ids=item_ids,
-                    )
+                p_obj = TeamMatchPlayer(
+                    match_id=mid,
+                    steam_account_id=psid,
+                    alias_name="",
+                    persona_name=str(s_acc.get("name") or ""),
+                    hero_id=int(p.get("heroId") or 0),
+                    hero_name="",
+                    hero_internal_name="",
+                    is_radiant=bool(p.get("isRadiant")),
+                    is_victory=bool(p.get("isVictory")),
+                    position=str(p.get("position") or ""),
+                    lane=str(p.get("lane") or ""),
+                    imp=imp_val,
+                    award=str(p.get("award") or ""),
+                    kills=int(p.get("kills") or 0),
+                    deaths=int(p.get("deaths") or 0),
+                    assists=int(p.get("assists") or 0),
+                    last_hits=int(p.get("numLastHits") or 0),
+                    denies=int(p.get("numDenies") or 0),
+                    networth=int(p.get("networth") or 0),
+                    gpm=int(p.get("goldPerMinute") or 0),
+                    xpm=int(p.get("experiencePerMinute") or 0),
+                    hero_damage=int(p.get("heroDamage") or 0),
+                    tower_damage=int(p.get("towerDamage") or 0),
+                    item_ids=item_ids,
+                    is_our_stack=is_stack,
+                    season_rank=int(s_acc["seasonRank"]) if s_acc.get("seasonRank") is not None else None,
                 )
+                all_player_objs.append(p_obj)
+                if is_stack:
+                    our_player_objs.append(p_obj)
 
             avg_imp = round(sum(imps) / len(imps), 1) if imps else 0.0
             verdict_tag, verdict_reason = analyze_match_verdict(
@@ -687,13 +702,17 @@ class SyncService:
                     draft_wr_pct=draft_wr_pct,
                     nw_lead_10m=nw_lead_10m,
                     nw_lead_end=nw_lead_end,
+                    xp_lead_end=xp_lead_end,
+                    nw_leads=nw_leads,
+                    xp_leads=xp_leads,
                     top_lane=top_lane,
                     mid_lane=mid_lane,
                     bot_lane=bot_lane,
                     verdict_tag=verdict_tag,
                     verdict_reason=verdict_reason,
                     avg_imp=avg_imp,
-                    players=team_player_objs,
+                    players=our_player_objs,
+                    all_players=all_player_objs,
                 )
             )
 
