@@ -409,12 +409,12 @@ def evaluate_team_draft(
             mu1 = matchups.get(h1.hero_id)
             if mu1:
                 rec = next((x for x in mu1.get("with") or [] if x.get("hero_id") == h2.hero_id), None)
-                if rec and int(rec.get("match_count") or 0) >= 30:
+                if rec and int(rec.get("match_count") or 0) >= 50:
                     syn_vals.append(float(rec.get("synergy") or 0.0))
             mu2 = matchups.get(h2.hero_id)
             if mu2:
                 rec = next((x for x in mu2.get("with") or [] if x.get("hero_id") == h1.hero_id), None)
-                if rec and int(rec.get("match_count") or 0) >= 30:
+                if rec and int(rec.get("match_count") or 0) >= 50:
                     syn_vals.append(float(rec.get("synergy") or 0.0))
             if syn_vals:
                 avg_s = round(sum(syn_vals) / len(syn_vals), 2)
@@ -422,7 +422,9 @@ def evaluate_team_draft(
 
     if pair_synergies:
         avg_pair_syn = sum(x[2] for x in pair_synergies) / len(pair_synergies)
-        pair_score = max(15.0, min(100.0, 56.0 + avg_pair_syn * 12.0))
+        # Более мягкий наклон для отрицательных синергий (*7.5 вместо *12), чтобы мелкие минусы не ломали оценку
+        syn_mult = 12.0 if avg_pair_syn >= 0 else 7.5
+        pair_score = max(20.0, min(100.0, 56.0 + avg_pair_syn * syn_mult))
     else:
         pair_score = 54.0
 
@@ -615,13 +617,17 @@ def evaluate_team_draft(
 
     if pair_synergies:
         best_pairs = sorted([x for x in pair_synergies if x[2] >= 0.8], key=lambda x: x[2], reverse=True)[:2]
-        worst_pairs = sorted([x for x in pair_synergies if x[2] <= -1.0], key=lambda x: x[2])[:2]
+        severe_anti = sorted([x for x in pair_synergies if x[2] <= -3.0], key=lambda x: x[2])[:2]
+        moderate_anti = sorted([x for x in pair_synergies if -3.0 < x[2] <= -2.2], key=lambda x: x[2])[:2]
         if best_pairs:
             p_txt = ", ".join(f"{a} + {b} ({val:+.1f}%)" for a, b, val in best_pairs)
             pros.append(f"Хорошая синергия связок: {p_txt}.")
-        if worst_pairs:
-            w_txt = ", ".join(f"{a} + {b} ({val:+.1f}%)" for a, b, val in worst_pairs)
-            cons.append(f"Антисинергия внутри пика: {w_txt}.")
+        if severe_anti:
+            w_txt = ", ".join(f"{a} + {b} ({val:+.1f}%)" for a, b, val in severe_anti)
+            cons.append(f"Сильная антисинергия внутри пика: {w_txt}.")
+        if moderate_anti:
+            m_txt = ", ".join(f"{a} + {b} ({val:+.1f}%)" for a, b, val in moderate_anti)
+            warnings.append(f"Умеренная антисинергия связок: {m_txt}.")
 
     # Самые жёсткие проблемы поднимаем в самый верх списка рисков
     top_risks: list[str] = []

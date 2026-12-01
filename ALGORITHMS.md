@@ -134,8 +134,9 @@ $$\text{role\_fit\_score} = \max\!\left(10,\ \text{round}\!\left(\frac{1}{k}\sum
 Состоит из двух частей: **парные синергии STRATZ** ($62\%$) и **композиция команды** ($38\%$):
 
 1. **Парные синергии (`pair_score`):**
-   По всем $\binom{5}{2} = 10$ парам $(h_a, h_b)$ берётся среднее значение `synergy` из `heroStats.matchUp.with` (только для пар с $\ge 30$ матчами):
-   $$\bar{S}_{\text{pair}} = \frac{1}{|E|}\sum_{(a,b)\in E} S(h_a, h_b), \qquad \text{pair\_score} = \text{clip}_{[15, 100]}\!\bigl(56 + 12 \cdot \bar{S}_{\text{pair}}\bigr)$$
+   По всем $\binom{5}{2} = 10$ парам $(h_a, h_b)$ берётся среднее значение `synergy` из `heroStats.matchUp.with` (только для пар с $\ge 50$ матчами; более мягкий штрафной наклон для минуса):
+   $$\bar{S}_{\text{pair}} = \frac{1}{|E|}\sum_{(a,b)\in E} S(h_a, h_b), \qquad \text{pair\_score} = \text{clip}_{[20, 100]}\!\Bigl(56 + \bar{S}_{\text{pair}} \cdot \begin{cases} 12.0, & \bar{S}_{\text{pair}} \ge 0 \\ 7.5, & \bar{S}_{\text{pair}} < 0 \end{cases}\Bigr)$$
+   - Красный риск («Сильная антисинергия»): только при паре $\le -3.0\%$; жёлтое замечание: $-3.0\% < S \le -2.2\%$; значения $> -2.2\%$ считаются нормой.
    *(если синергии ещё не загружены — нейтральное базовое значение `54.0`)*.
 
 2. **Баланс композиции (`comp_score`):** стартует с `55.0` и корректируется:
