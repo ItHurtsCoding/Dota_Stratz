@@ -25,6 +25,7 @@ from src.config import (
 )
 from src.database.db import DatabaseManager
 from src.models.domain import RoleMetaEntry, TeamMatch
+from src.services.match_analyzer import compute_team_error_analytics
 from src.ui.icon_cache import IconCache
 from src.ui.match_widgets import LANE_BADGE_SPEC, draw_award_badge_pixmap
 from src.ui.widgets import StatCard
@@ -360,13 +361,13 @@ class OverviewPage(QWidget):
         cards_row.setSpacing(12)
 
         self.patch_card = StatCard("Актуальный патч")
-        self.stack5_card = StatCard("Винрейт 5-стака")
+        self.mvp_card = StatCard("MVP последних игр")
         self.last_match_kpi_card = StatCard("Последний матч (5 игр.)")
         self.avg_rank_card = StatCard("Средний рейтинг команды")
         self.team_card = StatCard("Форма команды")
 
         cards_row.addWidget(self.patch_card, 0, 0)
-        cards_row.addWidget(self.stack5_card, 0, 1)
+        cards_row.addWidget(self.mvp_card, 0, 1)
         cards_row.addWidget(self.last_match_kpi_card, 0, 2)
         cards_row.addWidget(self.avg_rank_card, 0, 3)
         cards_row.addWidget(self.team_card, 0, 4)
@@ -992,19 +993,24 @@ class OverviewPage(QWidget):
         else:
             self.patch_card.set_data("Нет данных", "Нажмите «Обновить»")
 
-        # 2 & 3. Матчи команды: строгий фильтр 5-стака для «Последнего матча» + KPI «Винрейт 5-стака»
+        # 2 & 3. Матчи команды: KPI «MVP последних игр» + строгий 5-стак для «Последнего матча»
         all_matches = self.db.get_team_matches(limit=80)
         five_stack_matches = [m for m in all_matches if len(m.players) >= 5]
 
-        if five_stack_matches:
-            w5 = sum(1 for m in five_stack_matches if m.is_victory)
-            n5 = len(five_stack_matches)
-            wr5 = w5 / n5 * 100.0
-            self.stack5_card.set_data(
-                f"{wr5:.1f}%",
-                f"5 игроков: {w5}В – {n5 - w5}П ({n5} игр)",
-                value_color="#56e37a" if wr5 >= 50.0 else "#ff7b7b",
+        mvp_sample = (five_stack_matches[:10] if len(five_stack_matches) >= 3 else all_matches[:10])
+        mvp_profiles = compute_team_error_analytics(mvp_sample).player_profiles if mvp_sample else []
+        if mvp_profiles:
+            best_p = max(mvp_profiles, key=lambda p: (p.avg_imp, p.win_rate, p.avg_kp_pct))
+            sample_tag = "5-стак" if len(five_stack_matches) >= 3 else "последних игр"
+            self.mvp_card.set_data(
+                f"{best_p.player_name} · {best_p.avg_imp:+.1f} IMP",
+                f"WR {best_p.win_rate:.0f}% · KP {best_p.avg_kp_pct:.0f}% · {best_p.matches} игр ({sample_tag})",
+                value_color="#f0b429" if best_p.avg_imp >= 0 else "#cbd5e1",
             )
+        else:
+            self.mvp_card.set_data("Нет данных", "Обновите вкладку «Матчи»")
+
+        if five_stack_matches:
             lm = five_stack_matches[0]
             res_word = "Победа" if lm.is_victory else "Поражение"
             self.last_match_kpi_card.set_data(
@@ -1013,7 +1019,6 @@ class OverviewPage(QWidget):
                 value_color="#56e37a" if lm.is_victory else "#ff7b7b",
             )
         else:
-            self.stack5_card.set_data("Нет 5-стака", "Сыграйте и обновите «Матчи»")
             self.last_match_kpi_card.set_data("Нет 5-стака", "Показываются только игры впятером")
 
         # 4. Средний рейтинг команды + Форма команды KPI
