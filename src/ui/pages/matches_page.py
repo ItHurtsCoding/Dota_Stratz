@@ -159,7 +159,7 @@ class MatchesPage(QWidget):
         self.add_player_btn.clicked.connect(self._open_add_player_dialog)
 
         self.import_preset_combo = QComboBox()
-        self.import_preset_combo.setMinimumWidth(182)
+        self.import_preset_combo.setMinimumWidth(202)
         self.import_preset_combo.addItem("500 матчей · команда", (500, True, 2))
         self.import_preset_combo.addItem("100 матчей · команда", (100, True, 2))
         self.import_preset_combo.addItem("250 матчей · команда", (250, True, 2))
@@ -200,6 +200,24 @@ class MatchesPage(QWidget):
             self.mode_filter.addItem(gm.label, gm.code)
         self.mode_filter.currentIndexChanged.connect(self._reload_list_only)
 
+        self.sample_filter = QComboBox()
+        self.sample_filter.setMinimumWidth(138)
+        for lbl, lim in (
+            ("Все в БД", 2000),
+            ("Последние 30", 30),
+            ("Последние 50", 50),
+            ("Последние 100", 100),
+            ("Последние 200", 200),
+            ("Последние 250", 250),
+            ("Последние 500", 500),
+            ("Последние 1000", 1000),
+        ):
+            self.sample_filter.addItem(lbl, lim)
+        self.sample_filter.setToolTip(
+            "Сколько последних матчей из локальной БД показывать в списке и в аналитике «Ошибки команды» (0 запросов STRATZ)"
+        )
+        self.sample_filter.currentIndexChanged.connect(self._reload_list_only)
+
         legend_lbl = QLabel("Линии (Топ/Мид/Бот): В+ стомп · В победа · Н ничья · П пораж. · П- разгром")
         legend_lbl.setObjectName("MutedLabel")
 
@@ -207,6 +225,8 @@ class MatchesPage(QWidget):
         flt.addWidget(self.player_filter)
         flt.addWidget(QLabel("Режим:"))
         flt.addWidget(self.mode_filter)
+        flt.addWidget(QLabel("Выборка:"))
+        flt.addWidget(self.sample_filter)
         flt.addStretch(1)
         flt.addWidget(legend_lbl)
         root.addLayout(flt)
@@ -276,14 +296,46 @@ class MatchesPage(QWidget):
 
     def _current_import_preset(self) -> tuple[int, bool, int]:
         data = self.import_preset_combo.currentData()
-        if isinstance(data, tuple) and len(data) == 3:
+        if isinstance(data, (tuple, list)) and len(data) == 3:
             return int(data[0]), bool(data[1]), int(data[2])
         return 500, True, 2
+
+    def _find_player_filter_idx(self, kind: str, sid: int = 0) -> int:
+        for i in range(self.player_filter.count()):
+            d = self.player_filter.itemData(i)
+            if isinstance(d, (tuple, list)) and len(d) == 2 and d[0] == kind and int(d[1]) == int(sid):
+                return i
+        return -1
 
     def _on_sync_clicked(self) -> None:
         if self._cooldown_left > 0:
             return
         target_matches, team_only, min_players = self._current_import_preset()
+
+        # Синхронизируем фильтр выборки с заказанным объёмом (например «30 матчей» сразу покажет последние 30,
+        # при этом полная история в локальной БД не удаляется — её всегда можно вернуть через «Выборка: Все в БД»)
+        self.sample_filter.blockSignals(True)
+        s_idx = self.sample_filter.findData(target_matches)
+        if s_idx >= 0:
+            self.sample_filter.setCurrentIndex(s_idx)
+        self.sample_filter.blockSignals(False)
+
+        if team_only and min_players >= 5:
+            p_idx = self._find_player_filter_idx("STACK5", 0)
+            if p_idx >= 0:
+                self.player_filter.blockSignals(True)
+                self.player_filter.setCurrentIndex(p_idx)
+                self.player_filter.blockSignals(False)
+        elif not team_only:
+            pf = self.player_filter.currentData() or ("ALL", 0)
+            if pf[0] in ("PARTY", "STACK5"):
+                p_idx = self._find_player_filter_idx("ALL", 0)
+                if p_idx >= 0:
+                    self.player_filter.blockSignals(True)
+                    self.player_filter.setCurrentIndex(p_idx)
+                    self.player_filter.blockSignals(False)
+
+        self.refresh_from_db(rebuild_players=False)
         self._cooldown_left = self.COOLDOWN_SECONDS
         self._update_sync_button_text()
         self._cooldown_timer.start()
@@ -1442,22 +1494,29 @@ class MatchesPage(QWidget):
         pf = self.player_filter.currentData() or ("ALL", 0)
         kind, sid = pf
         mode_code = str(self.mode_filter.currentData() or "ALL")
+        sample_limit = int(self.sample_filter.currentData() or 2000)
 
         matches = self.db.get_team_matches(
             steam_account_id=sid if kind == "PLAYER" else None,
             party_only=(kind == "PARTY"),
             min_team_players=5 if kind == "STACK5" else (2 if kind == "PARTY" else 1),
             game_mode=mode_code,
-            limit=2000,
+            limit=sample_limit,
         )
         self._matches_by_id = {m.match_id: m for m in matches}
 
+        total_in_db = self.db.count_team_matches()
         wins = sum(1 for m in matches if m.is_victory)
         wr = (wins / len(matches) * 100.0) if matches else 0.0
         party_cnt = sum(1 for m in matches if len(m.players) >= 2)
         last_ts = self.db.get_meta("last_sync_matches", "")
+        shown_txt = (
+            f"Показано: {len(matches)} (в БД: {total_in_db})"
+            if len(matches) < total_in_db
+            else f"Матчей в БД: {len(matches)}"
+        )
         self.summary_lbl.setText(
-            f"Матчей в БД: {len(matches)} · Побед: {wins} ({wr:.1f}%) · Пати: {party_cnt} · "
+            f"{shown_txt} · Побед: {wins} ({wr:.1f}%) · Пати: {party_cnt} · "
             f"Обновлено: {format_relative_time(last_ts)}"
         )
 

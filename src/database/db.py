@@ -1319,6 +1319,12 @@ class DatabaseManager:
                     )
         return len(matches)
 
+    def count_team_matches(self) -> int:
+        """Возвращает общее число матчей команды, сохранённых в локальной БД."""
+        with self.connect() as conn:
+            row = conn.execute("SELECT COUNT(*) AS cnt FROM team_matches").fetchone()
+        return int(row["cnt"]) if row else 0
+
     def get_team_matches(
         self,
         steam_account_id: int | None = None,
