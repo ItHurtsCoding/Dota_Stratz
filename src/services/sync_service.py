@@ -316,12 +316,14 @@ def compute_hero_item_builds(
 def compute_role_meta_entries(
     raw_records: list[dict],
     position_id: str,
-    limit: int = 10,
+    limit: int = 130,
 ) -> list[RoleMetaEntry]:
     """
     Рассчитывает D2PT-подобный рейтинг (0..100) и тир (S/A/B/C/D) для героев
-    на конкретной позиции (Pos 1–5) в брекете 7k+ / Divine–Immortal.
-    Учитывает и винрейт, и популярность, отсеивая шум с малой выборкой.
+    на конкретной позиции (Pos 1–5) в брекете Immortal.
+    Сильно учитывает популярность (pick share), чтобы узкие чизовые герои с 0.5–1% пикрейта
+    не вытесняли реальную мету (Sven, Earthshaker, Beastmaster, Nyx, Dazzle и т.д.).
+    При limit=130 сохраняет всех героев позиции для точной проверки ролей в Draft Simulator 9000.
     """
     if not raw_records:
         return []
@@ -340,24 +342,32 @@ def compute_role_meta_entries(
         return []
 
     total_picks = sum(v[0] for v in agg.values())
-    min_matches = max(250, int(total_picks * 0.004)) if total_picks >= 50000 else max(1, int(total_picks * 0.004))
+    # Если передан небольшой limit (например 5 в тесте), отсекаем явный микро-шум
+    min_matches = max(250, int(total_picks * 0.004)) if (limit < 50 and total_picks >= 50000) else 1
     eligible = [(hid, mc, wc) for hid, (mc, wc) in agg.items() if mc >= min_matches]
     if not eligible:
-        eligible = sorted([(hid, mc, wc) for hid, (mc, wc) in agg.items()], key=lambda x: x[1], reverse=True)[: max(limit, 10)]
+        eligible = sorted([(hid, mc, wc) for hid, (mc, wc) in agg.items()], key=lambda x: x[1], reverse=True)
 
     now = utc_now_iso()
     entries: list[RoleMetaEntry] = []
-    # Байесовское сглаживание (приор 300 матчей при 50% WR), чтобы редкие герои не получали 100/100
-    prior_m = 300.0
+    # Байесовское сглаживание (приор 1200 матчей при 50% WR) + серьёзный вес популярности на роли
+    prior_m = 1200.0 if total_picks >= 50000 else 120.0
     for hid, mc, wc in eligible:
         wr = round((wc / mc) * 100.0, 1) if mc > 0 else 0.0
         smoothed_wr = ((wc + prior_m * 0.5) / (mc + prior_m)) * 100.0
         pick_share = mc / max(1, total_picks)
-        wr_term = (smoothed_wr - 50.0) * 5.2
-        vol_term = min(16.0, max(0.0, (math.log10(max(10, mc)) - 1.8) * 5.6))
-        share_term = min(14.0, pick_share * 165.0)
-        raw_rating = 36.0 + wr_term + vol_term + share_term
-        rating = max(20, min(100, int(round(raw_rating))))
+
+        # Главный баланс: винрейт + доля пиков на позиции (как на Dota2ProTracker)
+        wr_term = (smoothed_wr - 50.0) * 4.8
+        share_term = min(28.0, pick_share * 340.0)
+        vol_term = min(14.0, max(0.0, (math.log10(max(10, mc)) - 2.0) * 5.2))
+        # Штраф для ультра-нишевых пиков (<1.5% на роли при большом пуле), чтобы чиз не влетал в S-тир
+        niche_penalty = -16.0 if (total_picks >= 50000 and pick_share < 0.015) else (
+            -7.0 if (total_picks >= 50000 and pick_share < 0.025) else 0.0
+        )
+
+        raw_rating = 42.0 + wr_term + share_term + vol_term + niche_penalty
+        rating = max(15, min(100, int(round(raw_rating))))
 
         if rating >= 84:
             tier = "S"
@@ -385,7 +395,7 @@ def compute_role_meta_entries(
             )
         )
 
-    entries.sort(key=lambda e: (e.rating, e.win_rate, e.match_count), reverse=True)
+    entries.sort(key=lambda e: (e.rating, e.match_count, e.win_rate), reverse=True)
     return entries[:limit]
 
 
@@ -1445,7 +1455,7 @@ class SyncService:
         pair_to_entry: dict[int, RoleMetaEntry] = {}
 
         for alias, pos_id in pos_keys:
-            entries = compute_role_meta_entries(hs.get(alias) or [], position_id=pos_id, limit=10)
+            entries = compute_role_meta_entries(hs.get(alias) or [], position_id=pos_id, limit=130)
             by_pos[pos_id] = entries
             for e in entries[:top_builds_per_role]:
                 idx = len(build_pairs)

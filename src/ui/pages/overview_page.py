@@ -389,7 +389,7 @@ class OverviewPage(QWidget):
 
         m_titles = QVBoxLayout()
         m_titles.setSpacing(1)
-        eyebrow = QLabel("7000+ MMR META · DIVINE–IMMORTAL")
+        eyebrow = QLabel("IMMORTAL META · STRATZ (БЛИЖЕ К 7K+)")
         eyebrow.setStyleSheet(
             "color: #58c4dc; font-size: 10px; font-weight: 800; letter-spacing: 1.1px;"
         )
@@ -603,7 +603,7 @@ class OverviewPage(QWidget):
         upd_note = f" · обновлено {format_relative_time(last_ts)}" if last_ts else ""
         self.role_meta_title.setText(f"Dota 2 Мета {patch_ver}".strip() if patch_ver else "Dota 2 Мета по ролям")
         self.role_meta_sub.setText(
-            f"Сильнейшие герои на каждую позицию (7k+ / Divine–Immortal{mode_note}){upd_note}. "
+            f"Сильнейшие популярные герои на каждую позицию (Immortal · STRATZ{mode_note}){upd_note}. "
             "Клик по герою открывает подробный 7k+ билд."
         )
 

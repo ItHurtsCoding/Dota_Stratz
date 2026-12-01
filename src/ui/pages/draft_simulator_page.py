@@ -119,11 +119,17 @@ class DraftSlotCard(QFrame):
         self.hero_combo.activated.connect(self._on_combo_activated)
         lay.addWidget(self.hero_combo)
 
-        # Мини-строка статистики (личный пул + мета)
+        # Мини-строка статистики (личный пул + роль + мета)
         self.stats_lbl = QLabel("—")
         self.stats_lbl.setWordWrap(True)
+        self.stats_lbl.setTextFormat(Qt.TextFormat.RichText)
         self.stats_lbl.setStyleSheet("color: #8798b0; font-size: 11px;")
         lay.addWidget(self.stats_lbl)
+
+        self.role_warn_lbl = QLabel("")
+        self.role_warn_lbl.setWordWrap(True)
+        self.role_warn_lbl.setVisible(False)
+        lay.addWidget(self.role_warn_lbl)
 
     def populate_heroes(self, heroes: list[Hero]) -> None:
         self._all_heroes = sorted(heroes, key=lambda x: x.label.lower())
@@ -217,12 +223,16 @@ class DraftSlotCard(QFrame):
                 "color: #64748b; font-size: 11px;"
             )
             self.stats_lbl.setText("—")
+            self.role_warn_lbl.setVisible(False)
 
     def update_hero_visuals(
         self,
         hero: Hero | None,
-        personal_text: str = "",
-        meta_text: str = "",
+        personal_html: str = "",
+        meta_html: str = "",
+        role_fit_status: str = "good",
+        main_role_name: str = "",
+        role_share_pct: float | None = None,
     ) -> None:
         if hero is None:
             self._update_portrait_only()
@@ -230,10 +240,32 @@ class DraftSlotCard(QFrame):
         hpath = self.icons.assets.get_hero_icon_path(hero.name)
         pm = QPixmap(str(hpath)) if hpath else QPixmap()
         self.portrait_lbl.setText("")
-        self.portrait_lbl.setStyleSheet("border: 1px solid #2b3b50; border-radius: 6px; background: #10161f;")
+        border_col = "#ff5252" if role_fit_status == "terrible" else ("#f0b429" if role_fit_status == "flex" else "#2b3b50")
+        self.portrait_lbl.setStyleSheet(f"border: 1.5px solid {border_col}; border-radius: 6px; background: #10161f;")
         self.portrait_lbl.setPixmap(_rounded_pixmap(pm, 150, 62, radius=5))
-        lines = [x for x in (personal_text, meta_text) if x]
-        self.stats_lbl.setText("\n".join(lines) if lines else "—")
+        lines = [x for x in (personal_html, meta_html) if x]
+        self.stats_lbl.setText("<br>".join(lines) if lines else "—")
+
+        if role_fit_status == "terrible":
+            sh_txt = f" ({role_share_pct:.1f}%)" if role_share_pct is not None else ""
+            hint = f" → {main_role_name}" if main_role_name else ""
+            self.role_warn_lbl.setText(f"Ужасно на поз.{self.slot}{sh_txt}{hint}")
+            self.role_warn_lbl.setStyleSheet(
+                "background-color: #3b1419; color: #ff6b6b; border: 1px solid #8a2c37; "
+                "border-radius: 4px; padding: 2px 6px; font-size: 10.5px; font-weight: 700;"
+            )
+            self.role_warn_lbl.setVisible(True)
+        elif role_fit_status == "flex":
+            sh_txt = f" ({role_share_pct:.1f}%)" if role_share_pct is not None else ""
+            hint = f" → {main_role_name}" if main_role_name else ""
+            self.role_warn_lbl.setText(f"Флекс-пик{sh_txt}{hint}")
+            self.role_warn_lbl.setStyleSheet(
+                "background-color: #2b220e; color: #f0b429; border: 1px solid #6b531b; "
+                "border-radius: 4px; padding: 2px 6px; font-size: 10px; font-weight: 600;"
+            )
+            self.role_warn_lbl.setVisible(True)
+        else:
+            self.role_warn_lbl.setVisible(False)
 
 
 class DraftSimulatorPage(QWidget):
@@ -334,6 +366,7 @@ class DraftSimulatorPage(QWidget):
         self.result_host.setStyleSheet("background: transparent;")
         self.result_host.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
         self.result_layout = QVBoxLayout(self.result_host)
+        self.result_layout.setSizeConstraint(QVBoxLayout.SizeConstraint.SetMinimumSize)
         self.result_layout.setContentsMargins(0, 0, 0, 0)
         self.result_layout.setSpacing(12)
         root.addWidget(self.result_host)
@@ -443,17 +476,34 @@ class DraftSimulatorPage(QWidget):
             rep_by_slot = {r.slot: r for r in ev.pick_reports}
             for s in slot_inputs:
                 r = rep_by_slot.get(s.slot)
-                p_txt = (
-                    f"Личн: {r.personal_wr:.0f}% ({r.personal_matches} игр)"
-                    if (r and r.personal_wr is not None and r.personal_matches > 0)
-                    else "Личн: 0 игр в пуле"
-                )
-                m_txt = (
-                    f"Мета: {r.meta_wr:.1f}%" + (f" · Тир {r.meta_tier}" if r.meta_tier else "")
+                if r and r.personal_wr is not None and r.personal_matches > 0:
+                    if r.personal_tier == "good":
+                        p_col, p_tag = "#56e37a", "150+"
+                    elif r.personal_tier == "normal":
+                        p_col, p_tag = "#f0b429", "норм"
+                    else:
+                        p_col, p_tag = "#ff7b7b", "&lt;50"
+                    p_html = (
+                        f"<span style='color:{p_col}; font-weight:700;'>"
+                        f"Пул ({p_tag}): {r.personal_wr:.0f}% · {r.personal_matches} игр</span>"
+                    )
+                else:
+                    p_html = "<span style='color:#ff6b6b; font-weight:700;'>Пул (&lt;50): 0 игр</span>"
+                m_html = (
+                    f"<span style='color:#8798b0;'>Мета: {r.meta_wr:.1f}%"
+                    + (f" · Тир {r.meta_tier}" if r.meta_tier else "")
+                    + "</span>"
                     if (r and r.meta_wr is not None)
                     else ""
                 )
-                self._cards[s.slot].update_hero_visuals(s.hero, p_txt, m_txt)
+                self._cards[s.slot].update_hero_visuals(
+                    s.hero,
+                    personal_html=p_html,
+                    meta_html=m_html,
+                    role_fit_status=r.role_fit_status if r else "good",
+                    main_role_name=r.main_role_name if r else "",
+                    role_share_pct=r.role_share_pct if r else None,
+                )
 
         if len(slot_inputs) < 5 or ev is None:
             self._last_evaluation = None
@@ -490,6 +540,7 @@ class DraftSimulatorPage(QWidget):
         verdict_card.setObjectName("Card")
         verdict_card.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
         v_row = QHBoxLayout(verdict_card)
+        v_row.setSizeConstraint(QHBoxLayout.SizeConstraint.SetMinimumSize)
         v_row.setContentsMargins(16, 14, 16, 14)
         v_row.setSpacing(18)
 
@@ -525,11 +576,12 @@ class DraftSimulatorPage(QWidget):
         sum_lbl.setStyleSheet("color: #dbe4f0; font-size: 12.5px; line-height: 1.4;")
         left_col.addWidget(sum_lbl)
 
-        # 3 шкалы факторов
+        # 4 шкалы факторов (личный пул жёстко + соответствие позициям + синергия + мета)
         for bar_title, bar_val, bar_col in (
-            ("Личный пул наших игроков (вес 35%)", ev.players_score, "#56e37a"),
-            ("Синергия и баланс 5 героев (вес 40%)", ev.synergy_score, "#58c4dc"),
-            ("Сила в текущей мете (второстеп. · вес 25%)", ev.meta_score, "#c084fc"),
+            ("Личный пул (<50 / 50–150 / 150+ · вес 35%)", ev.players_score, "#56e37a"),
+            ("Соответствие позициям 1–5 (вес 25%)", ev.role_fit_score, "#fb7185"),
+            ("Синергия и баланс 5 героев (вес 25%)", ev.synergy_score, "#58c4dc"),
+            ("Сила в текущей мете (второстеп. · вес 15%)", ev.meta_score, "#c084fc"),
         ):
             b_hdr = QHBoxLayout()
             tl = QLabel(bar_title)
@@ -617,6 +669,7 @@ class DraftSimulatorPage(QWidget):
         counters_card.setObjectName("Card")
         counters_card.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
         c_lay = QVBoxLayout(counters_card)
+        c_lay.setSizeConstraint(QVBoxLayout.SizeConstraint.SetMinimumSize)
         c_lay.setContentsMargins(16, 12, 16, 14)
         c_lay.setSpacing(8)
 

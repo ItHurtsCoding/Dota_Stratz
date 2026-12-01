@@ -446,6 +446,49 @@ def test_draft_simulator_evaluation(tmp_path: Path) -> None:
     assert len(ev.pick_reports) == 3
     assert ev.pick_reports[0].has_matchup_data is True
 
+    # Проверка жёстких порогов личного пула (<50 плохо / 50-150 норм / 150+ хорошо) и позиции (Dark Seer на Pos 5)
+    from src.models.domain import PlayerHeroStat, RoleMetaEntry
+    ds = Hero(hero_id=55, name="npc_dota_hero_dark_seer", display_name="Dark Seer", primary_attr="Универсал")
+    db.upsert_heroes([ds])
+    db.replace_overview_role_meta(
+        "ALL_PICK_RANKED",
+        {
+            "POSITION_1": [RoleMetaEntry(55, "Dark Seer", "npc_dota_hero_dark_seer", "POSITION_1", 10, 5, 50.0, 20, "D")],
+            "POSITION_2": [RoleMetaEntry(55, "Dark Seer", "npc_dota_hero_dark_seer", "POSITION_2", 50, 25, 50.0, 25, "D")],
+            "POSITION_3": [RoleMetaEntry(55, "Dark Seer", "npc_dota_hero_dark_seer", "POSITION_3", 4000, 2100, 52.5, 82, "A")],
+            "POSITION_4": [RoleMetaEntry(55, "Dark Seer", "npc_dota_hero_dark_seer", "POSITION_4", 40, 20, 50.0, 25, "D")],
+            "POSITION_5": [RoleMetaEntry(55, "Dark Seer", "npc_dota_hero_dark_seer", "POSITION_5", 15, 7, 46.7, 18, "D")],
+        },
+    )
+    db.save_player_stats(
+        steam_account_id=123456789,
+        game_mode="ALL_PICK_RANKED",
+        persona_name="Tester",
+        season_rank=72,
+        match_count=300,
+        win_count=160,
+        hero_stats=[
+            PlayerHeroStat(123456789, "ALL_PICK_RANKED", 1, "Anti-Mage", 180, 102, 56.7, 8.0),
+            PlayerHeroStat(123456789, "ALL_PICK_RANKED", 145, "Kez", 80, 42, 52.5, 2.0),
+            PlayerHeroStat(123456789, "ALL_PICK_RANKED", 55, "Dark Seer", 12, 6, 50.0, 0.0),
+        ],
+    )
+    bad_ev = evaluate_team_draft(
+        db,
+        [
+            DraftSlotInput(1, "Керри", 123456789, "Богдан", heroes[1]),
+            DraftSlotInput(2, "Мидер", 123456789, "Артём", heroes[145]),
+            DraftSlotInput(5, "Саппорт", 123456789, "Захар", ds),
+        ],
+        game_mode="ALL_PICK_RANKED",
+    )
+    assert bad_ev.pick_reports[0].personal_tier == "good"    # 180 >= 150
+    assert bad_ev.pick_reports[1].personal_tier == "normal"  # 50 <= 80 < 150
+    assert bad_ev.pick_reports[2].personal_tier == "bad"     # 12 < 50
+    assert bad_ev.pick_reports[2].role_fit_status == "terrible"
+    assert bad_ev.pick_reports[2].main_role_name == "Оффлейн"
+    assert any("Dark Seer" in c and "Ужасный выбор на позицию" in c for c in bad_ev.cons)
+
 
 def test_match_analyzer_v2_throw_and_comeback() -> None:
     from src.models.domain import TeamMatch, TeamMatchPlayer
