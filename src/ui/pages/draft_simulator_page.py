@@ -655,6 +655,85 @@ class DraftSimulatorPage(QWidget):
             )
             left_col.addWidget(pb)
 
+        # Компактный блок 5 стадий игры (Laning -> End game) прямо в левой колонке — виден без прокрутки!
+        if ev.stage_stats:
+            sep = QFrame()
+            sep.setFixedHeight(1)
+            sep.setStyleSheet("background-color: #202c3d; border: none; margin-top: 6px; margin-bottom: 4px;")
+            left_col.addWidget(sep)
+
+            st_hdr = QHBoxLayout()
+            st_hdr.setSpacing(6)
+            st_title = QLabel("Стадии игры")
+            st_title.setStyleSheet("color: #e6edf3; font-size: 12px; font-weight: 700;")
+            has_dip = any(s.is_dip for s in ev.stage_stats)
+            has_caut = any(s.status == "caution" for s in ev.stage_stats)
+            sum_col = "#ff7b7b" if has_dip else ("#f0b429" if has_caut else "#56e37a")
+            st_sum = QLabel(ev.stage_summary)
+            st_sum.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            st_sum.setStyleSheet(f"color: {sum_col}; font-size: 10.5px; font-weight: 600;")
+            st_hdr.addWidget(st_title)
+            st_hdr.addWidget(st_sum, 1)
+            left_col.addLayout(st_hdr)
+
+            for st in ev.stage_stats:
+                if st.status == "weak":
+                    fg, bg, bdr, badge_txt = "#ff6b6b", "#33161c", "#7d2833", "Проседает"
+                elif st.status == "caution":
+                    fg, bg, bdr, badge_txt = "#f0b429", "#2a2110", "#6b501d", "Слабее"
+                elif st.status == "strong":
+                    fg, bg, bdr, badge_txt = "#56e37a", "#12291c", "#24663c", ("Пик силы" if st.is_peak else "Сильно")
+                else:
+                    fg, bg, bdr, badge_txt = "#93c5fd", "#152030", "#293a52", "Норм"
+
+                s_row = QHBoxLayout()
+                s_row.setSpacing(6)
+                s_row.setContentsMargins(0, 1, 0, 1)
+
+                nm = QLabel(st.label)
+                nm.setFixedWidth(74)
+                nm.setStyleSheet("color: #e2e8f0; font-size: 11px; font-weight: 700;")
+
+                tm = QLabel(st.time_range)
+                tm.setFixedWidth(44)
+                tm.setStyleSheet("color: #64748b; font-size: 10px; font-weight: 600;")
+
+                spb = QProgressBar()
+                spb.setRange(0, 100)
+                spb.setValue(st.score)
+                spb.setTextVisible(False)
+                spb.setFixedHeight(7)
+                spb.setStyleSheet(
+                    "QProgressBar { background-color: #10161f; border: 1px solid #202c3d; border-radius: 3px; }"
+                    f"QProgressBar::chunk {{ background-color: {fg}; border-radius: 3px; }}"
+                )
+                if st.weak_heroes:
+                    tip = f"{st.label} ({st.time_range}): {st.score}/100 · слабее на стадии: {', '.join(st.weak_heroes)}"
+                    nm.setToolTip(tip)
+                    spb.setToolTip(tip)
+
+                sc = QLabel(f"{st.score}")
+                sc.setFixedWidth(24)
+                sc.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+                sc.setStyleSheet(
+                    f"font-family: 'Exo 2', 'Manrope', sans-serif; color: {fg}; font-size: 11.5px; font-weight: 800;"
+                )
+
+                badge = QLabel(badge_txt)
+                badge.setFixedWidth(74)
+                badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
+                badge.setStyleSheet(
+                    f"background-color: {bg}; color: {fg}; border: 1px solid {bdr}; "
+                    "border-radius: 4px; padding: 1px 4px; font-size: 9.5px; font-weight: 700;"
+                )
+
+                s_row.addWidget(nm)
+                s_row.addWidget(tm)
+                s_row.addWidget(spb, 1)
+                s_row.addWidget(sc)
+                s_row.addWidget(badge)
+                left_col.addLayout(s_row)
+
         left_col.addStretch(1)
 
         # Правая часть: Объяснение (Плюсы / Риски / Мета)
@@ -673,6 +752,16 @@ class DraftSimulatorPage(QWidget):
                 lbl = QLabel(f"+  {item}")
                 lbl.setWordWrap(True)
                 lbl.setStyleSheet("color: #e2e8f0; font-size: 12px;")
+                right_col.addWidget(lbl)
+
+        if ev.warnings:
+            w_hdr = QLabel("Не идеально / Обратить внимание")
+            w_hdr.setStyleSheet("color: #f0b429; font-size: 11.5px; font-weight: 700; margin-top: 4px;")
+            right_col.addWidget(w_hdr)
+            for item in ev.warnings:
+                lbl = QLabel(f"!  {item}")
+                lbl.setWordWrap(True)
+                lbl.setStyleSheet("color: #fde68a; font-size: 12px;")
                 right_col.addWidget(lbl)
 
         if ev.cons:

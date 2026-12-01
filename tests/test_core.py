@@ -583,6 +583,76 @@ def test_generate_random_draft_strict_positions(tmp_path: Path) -> None:
             assert picked[1] == 1  # Anti-Mage (строго на Carry), а НЕ Dark Seer!
 
 
+def test_draft_push_warning_and_stage_curves(tmp_path: Path) -> None:
+    from src.services.draft_analyzer import DraftSlotInput, evaluate_team_draft
+
+    db = DatabaseManager(tmp_path / "stages.db")
+    hero_list = [
+        Hero(44, "npc_dota_hero_phantom_assassin", "Phantom Assassin", "Phantom Assassin", "agi", 0, None),
+        Hero(13, "npc_dota_hero_puck", "Puck", "Puck", "int", 0, None),
+        Hero(129, "npc_dota_hero_mars", "Mars", "Mars", "str", 0, None),
+        Hero(14, "npc_dota_hero_pudge", "Pudge", "Pudge", "str", 0, None),
+        Hero(119, "npc_dota_hero_dark_willow", "Dark Willow", "Dark Willow", "int", 0, None),
+        Hero(67, "npc_dota_hero_spectre", "Spectre", "Spectre", "agi", 0, None),
+        Hero(74, "npc_dota_hero_invoker", "Invoker", "Invoker", "int", 0, None),
+        Hero(33, "npc_dota_hero_enigma", "Enigma", "Enigma", "all", 0, None),
+        Hero(86, "npc_dota_hero_rubick", "Rubick", "Rubick", "int", 0, None),
+        Hero(111, "npc_dota_hero_oracle", "Oracle", "Oracle", "int", 0, None),
+        Hero(70, "npc_dota_hero_ursa", "Ursa", "Ursa", "agi", 0, None),
+        Hero(59, "npc_dota_hero_huskar", "Huskar", "Huskar", "str", 0, None),
+        Hero(77, "npc_dota_hero_lycan", "Lycan", "Lycan", "str", 0, None),
+        Hero(100, "npc_dota_hero_tusk", "Tusk", "Tusk", "str", 0, None),
+        Hero(85, "npc_dota_hero_undying", "Undying", "Undying", "str", 0, None),
+    ]
+    db.upsert_heroes(hero_list)
+    hmap = {h.hero_id: h for h in hero_list}
+
+    # 1. Драфт с Phantom Assassin: Tower Damage в ЖЁЛТОМ предупреждении (warnings), а НЕ в красных рисках!
+    pa_ev = evaluate_team_draft(
+        db,
+        [
+            DraftSlotInput(1, "Carry", 0, "P1", hmap[44]),
+            DraftSlotInput(2, "Mid", 0, "P2", hmap[13]),
+            DraftSlotInput(3, "Offlane", 0, "P3", hmap[129]),
+            DraftSlotInput(4, "Soft Support", 0, "P4", hmap[14]),
+            DraftSlotInput(5, "Hard Support", 0, "P5", hmap[119]),
+        ],
+    )
+    assert any("Phantom Assassin" in w and "Tower Damage" in w for w in pa_ev.warnings)
+    assert not any("Слабый урон по вышкам" in c for c in pa_ev.cons)
+    assert [s.label for s in pa_ev.stage_stats] == ["Laning", "Early game", "Mid game", "Late game", "End game"]
+
+    # 2. Жадный лейт-драфт: проседает Laning, пик в End game
+    late_ev = evaluate_team_draft(
+        db,
+        [
+            DraftSlotInput(1, "Carry", 0, "P1", hmap[67]),
+            DraftSlotInput(2, "Mid", 0, "P2", hmap[74]),
+            DraftSlotInput(3, "Offlane", 0, "P3", hmap[33]),
+            DraftSlotInput(4, "Soft Support", 0, "P4", hmap[86]),
+            DraftSlotInput(5, "Hard Support", 0, "P5", hmap[111]),
+        ],
+    )
+    by_code = {s.code: s for s in late_ev.stage_stats}
+    assert by_code["laning"].is_dip is True
+    assert by_code["end"].score > by_code["laning"].score + 20
+
+    # 3. Темпо-пуш драфт: пик в Early game, проседает в End game
+    early_ev = evaluate_team_draft(
+        db,
+        [
+            DraftSlotInput(1, "Carry", 0, "P1", hmap[70]),
+            DraftSlotInput(2, "Mid", 0, "P2", hmap[59]),
+            DraftSlotInput(3, "Offlane", 0, "P3", hmap[77]),
+            DraftSlotInput(4, "Soft Support", 0, "P4", hmap[100]),
+            DraftSlotInput(5, "Hard Support", 0, "P5", hmap[85]),
+        ],
+    )
+    by_code2 = {s.code: s for s in early_ev.stage_stats}
+    assert by_code2["end"].is_dip is True
+    assert by_code2["early"].score > by_code2["end"].score + 25
+
+
 def test_match_analyzer_v2_throw_and_comeback() -> None:
     from src.models.domain import TeamMatch, TeamMatchPlayer
     from src.services.match_analyzer import analyze_match_detailed, compute_team_error_analytics

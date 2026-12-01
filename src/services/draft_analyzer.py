@@ -5,6 +5,12 @@ from dataclasses import dataclass, field
 
 from src.database.db import DatabaseManager
 from src.models.domain import Hero, PlayerHeroStat
+from src.services.hero_profiles import (
+    STAGE_SLOT_WEIGHTS,
+    STAGE_SPECS,
+    get_hero_push_tier,
+    get_hero_stage_curve,
+)
 
 # Компактные кураторские наборы тегов Dota 2 для оценки баланса драфта (0 затрат API)
 FRONTLINE_HERO_IDS: set[int] = {
@@ -109,6 +115,18 @@ class DraftPickReport:
 
 
 @dataclass
+class DraftStageStat:
+    code: str            # "laning" | "early" | "mid" | "late" | "end"
+    label: str           # "Laning" | "Early game" | "Mid game" | "Late game" | "End game"
+    time_range: str      # "0–10м" | "10–20м" | "20–35м" | "35–50м" | "50м+"
+    score: int           # 0..100
+    status: str          # "strong" (>=74) | "ok" (62..73) | "caution" (относительная просадка) | "weak" (<62)
+    is_dip: bool = False
+    is_peak: bool = False
+    weak_heroes: list[str] = field(default_factory=list)
+
+
+@dataclass
 class DraftEvaluation:
     score: int              # 0..100
     verdict_label: str      # ХОРОШИЙ ДРАФТ / НОРМАЛЬНЫЙ ДРАФТ / ПЛОХОЙ ДРАФТ
@@ -119,8 +137,11 @@ class DraftEvaluation:
     synergy_score: int      # 0..100 (синергия 5 героев + баланс композиции)
     meta_score: int         # 0..100 (текущая мета патча — меньший вес)
     pros: list[str] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
     cons: list[str] = field(default_factory=list)
     meta_notes: list[str] = field(default_factory=list)
+    stage_stats: list[DraftStageStat] = field(default_factory=list)
+    stage_summary: str = ""
     pick_reports: list[DraftPickReport] = field(default_factory=list)
     missing_matchup_heroes: list[int] = field(default_factory=list)
 
@@ -166,6 +187,7 @@ def evaluate_team_draft(
 
     # 3. Оценка каждого слота: личный пул (жёсткий) + соответствие позиции + мета + контрпики
     pros: list[str] = []
+    warnings: list[str] = []
     cons: list[str] = []
     meta_notes: list[str] = []
     pick_reports: list[DraftPickReport] = []
@@ -395,8 +417,11 @@ def evaluate_team_draft(
 
     n_front = sum(1 for h in picked_ids if h in FRONTLINE_HERO_IDS)
     n_ctrl = sum(1 for h in picked_ids if h in CONTROL_HERO_IDS)
-    n_push = sum(1 for h in picked_ids if h in PUSH_HERO_IDS)
     n_save = sum(1 for h in picked_ids if h in SAVE_TEAMFIGHT_HERO_IDS)
+
+    elite_push_names = [s.hero.label for s in slots if get_hero_push_tier(s.hero.hero_id) == 2]
+    decent_push_names = [s.hero.label for s in slots if get_hero_push_tier(s.hero.hero_id) == 1]
+    total_push_power = len(elite_push_names) * 2 + len(decent_push_names)
 
     if n_ctrl >= 3:
         comp_score += 14.0
@@ -413,14 +438,26 @@ def evaluate_team_draft(
         comp_score -= 14.0
         cons.append("Нет выраженного фронтлайна/инициатора — команде будет тяжело начинать драки и принимать урон.")
 
-    if n_push >= 2:
+    # 3-уровневый расчёт Tower Damage: зелёный (сильный), жёлтый (хороший, но не идеальный — напр. PA), красный (0 пуша)
+    if total_push_power >= 3:
         comp_score += 11.0
-        pros.append(f"Хороший потенциал давления на вышки и объекты ({n_push} пуш-героя) — проще закрывать игру.")
-    elif n_push == 1:
-        comp_score += 4.0
+        p_names = ", ".join((elite_push_names + decent_push_names)[:3])
+        pros.append(f"Хороший потенциал давления на вышки и объекты ({p_names}) — проще заходить на хайграунд.")
+    elif total_push_power in (1, 2):
+        comp_score += 5.0 if total_push_power == 2 else 2.0
+        if elite_push_names:
+            warnings.append(
+                f"Средний Tower Damage ({', '.join(elite_push_names)}): пуш хороший, но завязан на одного героя — "
+                "при заходе на хайграунд важно его защищать."
+            )
+        else:
+            warnings.append(
+                f"Средний Tower Damage ({', '.join(decent_push_names)}): урон по вышкам хороший, но не идеальный — "
+                "для уверенного захода на хайграунд пригодится Аегис или перевес."
+            )
     else:
         comp_score -= 11.0
-        cons.append("Слабый урон по вышкам — даже выиграв драки, будет сложно заходить на хайграунд.")
+        cons.append("Слабый урон по вышкам — в драфте нет героев для давления на строения, тяжело заходить на хайграунд.")
 
     if n_save >= 2:
         comp_score += 8.0
@@ -435,6 +472,90 @@ def evaluate_team_draft(
 
     comp_score = max(10.0, min(100.0, comp_score))
     synergy_score = int(round(pair_score * 0.62 + comp_score * 0.38))
+
+    # 5.5. Кривая силы драфта по 5 стадиям игры (Laning, Early game, Mid game, Late game, End game)
+    rep_by_slot_map = {r.slot: r for r in pick_reports}
+    stage_stats: list[DraftStageStat] = []
+    raw_stage_scores: list[int] = []
+    for idx, (st_code, st_label, st_time) in enumerate(STAGE_SPECS):
+        slot_w_map = STAGE_SLOT_WEIGHTS[idx]
+        weighted_sum = 0.0
+        weight_total = 0.0
+        weak_list: list[tuple[int, str]] = []
+        for s in slots:
+            curve = get_hero_stage_curve(s.hero.hero_id)
+            val = float(curve[idx])
+            rep_s = rep_by_slot_map.get(s.slot)
+            # Пик не на свою позицию особенно сильно бьёт по линиям и ранней/средней игре
+            if rep_s is not None and rep_s.role_fit_status == "terrible":
+                offrole_drop = (14.0, 12.0, 8.0, 6.0, 4.0)[idx]
+                val = max(20.0, val - offrole_drop)
+            w = slot_w_map.get(s.slot, 0.20)
+            weighted_sum += val * w
+            weight_total += w
+            if val <= 58.0:
+                weak_list.append((int(round(val)), s.hero.label))
+        st_score = int(round(weighted_sum / max(0.01, weight_total)))
+        st_score = max(15, min(98, st_score))
+        raw_stage_scores.append(st_score)
+        weak_list.sort(key=lambda x: x[0])
+        stage_stats.append(
+            DraftStageStat(
+                code=st_code,
+                label=st_label,
+                time_range=st_time,
+                score=st_score,
+                status="strong" if st_score >= 74 else ("ok" if st_score >= 62 else "weak"),
+                is_dip=st_score < 62,
+                weak_heroes=[name for _v, name in weak_list[:3]],
+            )
+        )
+
+    if stage_stats:
+        max_st = max(st.score for st in stage_stats)
+        min_st = min(st.score for st in stage_stats)
+        for st in stage_stats:
+            if st.score == max_st and st.score >= 70:
+                st.is_peak = True
+        # Если явных провалов <62 нет, но самая слабая стадия заметно ниже пика (>=12 пунктов) — помечаем жёлтым
+        if not any(st.is_dip for st in stage_stats) and (max_st - min_st) >= 12:
+            for st in stage_stats:
+                if st.score == min_st:
+                    st.status = "caution"
+
+        dips = [st for st in stage_stats if st.is_dip]
+        cautions = [st for st in stage_stats if st.status == "caution"]
+        peaks = [st for st in stage_stats if st.is_peak]
+
+        peak_txt = " · ".join(f"{st.label} ({st.score})" for st in peaks[:2])
+        if dips:
+            dip_txt = ", ".join(f"{st.label} ({st.score})" for st in dips)
+            stage_summary = (
+                (f"Пик силы: {peak_txt}  |  " if peak_txt else "")
+                + f"Проседает: {dip_txt}."
+            )
+            for st in dips:
+                wh = f" ({', '.join(st.weak_heroes)})" if st.weak_heroes else ""
+                if st.score < 58:
+                    cons.append(f"Драфт проседает в {st.label} ({st.score}/100){wh}.")
+                else:
+                    warnings.append(f"Небольшая просадка в {st.label} ({st.score}/100){wh}.")
+        elif cautions:
+            c_txt = ", ".join(f"{st.label} ({st.score})" for st in cautions)
+            stage_summary = (
+                (f"Пик силы: {peak_txt}  |  " if peak_txt else "")
+                + f"Слабее остальных: {c_txt}."
+            )
+            for st in cautions:
+                wh = f" ({', '.join(st.weak_heroes)})" if st.weak_heroes else ""
+                warnings.append(f"Самая уязвимая стадия — {st.label} ({st.score}/100){wh}.")
+        else:
+            stage_summary = (
+                (f"Пик силы: {peak_txt}  |  " if peak_txt else "")
+                + "Ровный темп по всем 5 стадиям — без критических просадок."
+            )
+    else:
+        stage_summary = ""
 
     # 6. Формируем человекочитаемые плюсы/минусы (приоритет: Позиции -> Личный пул -> Синергия -> Мета)
     if signature_hits:
@@ -528,8 +649,11 @@ def evaluate_team_draft(
         synergy_score=synergy_score,
         meta_score=meta_score,
         pros=pros,
+        warnings=warnings,
         cons=cons,
         meta_notes=meta_notes,
+        stage_stats=stage_stats,
+        stage_summary=stage_summary,
         pick_reports=pick_reports,
         missing_matchup_heroes=missing_mu,
     )
