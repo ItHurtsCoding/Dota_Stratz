@@ -25,6 +25,7 @@ from src.services.draft_analyzer import (
     evaluate_team_draft,
     generate_random_draft,
 )
+from src.services.draft_recommender import DraftRecommendationReport, recommend_picks_for_slot
 from src.ui.icon_cache import HERO_ICON_SIZE, IconCache
 from src.ui.widgets import TopStartComboBox
 
@@ -63,6 +64,7 @@ class DraftSlotCard(QFrame):
     """Карточка выбора героя для одного из 5 игроков команды в Draft Simulator 9000."""
 
     hero_changed = Signal()
+    recommend_requested = Signal(int)  # slot (1..5)
 
     def __init__(self, slot: int, icons: IconCache) -> None:
         super().__init__()
@@ -100,6 +102,19 @@ class DraftSlotCard(QFrame):
         nm_col.addWidget(self.role_lbl)
         nm_col.addWidget(self.player_lbl)
         top.addLayout(nm_col, 1)
+
+        self.rec_slot_btn = QPushButton("Топ-5")
+        self.rec_slot_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.rec_slot_btn.setToolTip(
+            f"Подобрать Топ-5 лучших героев на {self.role_name} (RecSys: Bayes + SVD + MatchUp)"
+        )
+        self.rec_slot_btn.setStyleSheet(
+            "QPushButton { background-color: #1f1736; color: #c4b5fd; border: 1px solid #6d28d9; "
+            "border-radius: 5px; padding: 3px 7px; font-size: 10px; font-weight: 700; }"
+            "QPushButton:hover { background-color: #2d2052; color: #ede9fe; }"
+        )
+        self.rec_slot_btn.clicked.connect(lambda: self.recommend_requested.emit(self.slot))
+        top.addWidget(self.rec_slot_btn)
         lay.addLayout(top)
 
         # Портрет выбранного героя
@@ -285,6 +300,8 @@ class DraftSimulatorPage(QWidget):
         self._heroes_by_id: dict[int, Hero] = {}
         self._heroes_loaded = False
         self._cards: dict[int, DraftSlotCard] = {}
+        self._enemy_combos: list[TopStartComboBox] = []
+        self._active_rec_slot: int = 0
         self._last_evaluation: DraftEvaluation | None = None
         self._build_ui()
 
@@ -363,6 +380,18 @@ class DraftSimulatorPage(QWidget):
         )
         self.random_btn.clicked.connect(self._randomize_draft)
 
+        self.recommend_btn = QPushButton("Подобрать пик (RecSys)")
+        self.recommend_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.recommend_btn.setToolTip(
+            "Подобрать Топ-5 героев в пустой слот (Bayes + SVD + синергии + контрпики врагам)"
+        )
+        self.recommend_btn.setStyleSheet(
+            "QPushButton { background-color: #24183d; color: #d8b4fe; border: 1px solid #8b5cf6; "
+            "border-radius: 6px; padding: 6px 13px; font-weight: 700; }"
+            "QPushButton:hover { background-color: #322157; color: #f3e8ff; }"
+        )
+        self.recommend_btn.clicked.connect(self._recommend_auto_slot)
+
         self.import_team_btn = QPushButton("Взять из «Команды»")
         self.import_team_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.import_team_btn.clicked.connect(self._import_from_team_picks)
@@ -375,6 +404,7 @@ class DraftSimulatorPage(QWidget):
         toolbar_row.addWidget(crit_lbl)
         toolbar_row.addWidget(self.random_mode_combo)
         toolbar_row.addWidget(self.random_btn)
+        toolbar_row.addWidget(self.recommend_btn)
         toolbar_row.addStretch(1)
         toolbar_row.addWidget(self.import_team_btn)
         toolbar_row.addWidget(self.clear_btn)
@@ -388,9 +418,51 @@ class DraftSimulatorPage(QWidget):
         for slot in range(1, 6):
             card = DraftSlotCard(slot, self.icons)
             card.hero_changed.connect(self._recompute_draft)
+            card.recommend_requested.connect(self._show_recommendations_for_slot)
             self._cards[slot] = card
             slots_row.addWidget(card, 1)
         root.addLayout(slots_row)
+
+        # ------------------------------------------------------------------
+        # 1.2. Компактная полоса вражеского пика (для контрпиков в RecSys)
+        # ------------------------------------------------------------------
+        enemy_card = QFrame()
+        enemy_card.setObjectName("ItemChip")
+        ec_lay = QHBoxLayout(enemy_card)
+        ec_lay.setContentsMargins(12, 7, 12, 7)
+        ec_lay.setSpacing(8)
+
+        en_lbl = QLabel("Пик врага:")
+        en_lbl.setStyleSheet("color: #ff8b8b; font-size: 11.5px; font-weight: 700;")
+        ec_lay.addWidget(en_lbl)
+
+        for idx in range(5):
+            cb = TopStartComboBox()
+            cb.setIconSize(HERO_ICON_SIZE)
+            cb.setMinimumWidth(140)
+            cb.activated.connect(self._on_enemy_changed)
+            self._enemy_combos.append(cb)
+            ec_lay.addWidget(cb, 1)
+
+        clear_en_btn = QPushButton("Сброс врагов")
+        clear_en_btn.setObjectName("GhostButton")
+        clear_en_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        clear_en_btn.clicked.connect(self._clear_enemies)
+        ec_lay.addWidget(clear_en_btn)
+        root.addWidget(enemy_card)
+
+        # ------------------------------------------------------------------
+        # 1.5. Панель RecSys-рекомендаций (появляется при нажатии «Топ-5» / «Подобрать пик»)
+        # ------------------------------------------------------------------
+        self.rec_host = QFrame()
+        self.rec_host.setObjectName("Card")
+        self.rec_host.setVisible(False)
+        self.rec_host.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
+        self.rec_layout = QVBoxLayout(self.rec_host)
+        self.rec_layout.setSizeConstraint(QVBoxLayout.SizeConstraint.SetMinimumSize)
+        self.rec_layout.setContentsMargins(16, 12, 16, 14)
+        self.rec_layout.setSpacing(8)
+        root.addWidget(self.rec_host)
 
         # ------------------------------------------------------------------
         # 2. Блок результата: Оценка драфта + Объяснение + Против кого хорош каждый герой
@@ -409,11 +481,166 @@ class DraftSimulatorPage(QWidget):
         self.sync_matchups_btn.setEnabled(not busy and len(self.selected_hero_ids()) > 0)
 
     def selected_hero_ids(self) -> list[int]:
-        return [c.current_hero_id() for c in self._cards.values() if c.current_hero_id() > 0]
+        allies = [c.current_hero_id() for c in self._cards.values() if c.current_hero_id() > 0]
+        enemies = self.enemy_hero_ids()
+        return list(dict.fromkeys(allies + enemies))
+
+    def enemy_hero_ids(self) -> list[int]:
+        out: list[int] = []
+        for cb in self._enemy_combos:
+            hid = int(cb.currentData() or 0)
+            if hid > 0 and hid not in out:
+                out.append(hid)
+        return out
+
+    def _clear_enemies(self) -> None:
+        for cb in self._enemy_combos:
+            cb.blockSignals(True)
+            cb.setCurrentIndex(0)
+            cb.blockSignals(False)
+        self._on_enemy_changed()
+
+    def _on_enemy_changed(self) -> None:
+        self.sync_matchups_btn.setEnabled(len(self.selected_hero_ids()) > 0)
+        if self._active_rec_slot > 0 and self.rec_host.isVisible():
+            self._show_recommendations_for_slot(self._active_rec_slot)
+
+    def _recommend_auto_slot(self) -> None:
+        # Берём первый пустой слот (если все заняты — слот 1 Carry)
+        target = next((s for s in range(1, 6) if self._cards[s].current_hero_id() <= 0), 1)
+        self._show_recommendations_for_slot(target)
+
+    def _hide_recommendations(self) -> None:
+        self._active_rec_slot = 0
+        self.rec_host.setVisible(False)
+        self._clear_layout(self.rec_layout)
+
+    def _apply_recommendation(self, slot: int, hero_id: int) -> None:
+        if slot in self._cards:
+            self._cards[slot].set_hero_id(hero_id)
+        self._hide_recommendations()
+        self._recompute_draft()
+
+    def _show_recommendations_for_slot(self, slot: int) -> None:
+        if slot not in self._cards:
+            return
+        self._active_rec_slot = slot
+        card = self._cards[slot]
+        ally_slots = {sl: c.current_hero_id() for sl, c in self._cards.items() if c.current_hero_id() > 0}
+        enemies = self.enemy_hero_ids()
+
+        rep: DraftRecommendationReport = recommend_picks_for_slot(
+            db=self.db,
+            target_slot=slot,
+            target_account_id=card.steam_account_id,
+            target_player_name=card.player_name,
+            ally_slots=ally_slots,
+            enemy_hero_ids=enemies,
+            game_mode=self._current_game_mode,
+            bracket_basic="DIVINE_IMMORTAL",
+            top_k=5,
+        )
+
+        self._clear_layout(self.rec_layout)
+        hdr = QHBoxLayout()
+        hdr.setSpacing(8)
+        t_lbl = QLabel(
+            f"RecSys Рекомендации на {rep.target_role_name} ({rep.player_name}) — Топ-5"
+        )
+        t_lbl.setStyleSheet("color: #d8b4fe; font-size: 13.5px; font-weight: 800;")
+        meta_lbl = QLabel(
+            f"Empirical Bayes + SVD (rank {rep.svd_rank}, matchUp: {rep.matchup_coverage} гер.)"
+            + (f" · Закрываем: {rep.weakest_stage_label}" if rep.weakest_stage_label else "")
+            + (f" · Против {len(enemies)} враг." if enemies else "")
+        )
+        meta_lbl.setObjectName("MutedLabel")
+        close_btn = QPushButton("Закрыть")
+        close_btn.setObjectName("GhostButton")
+        close_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        close_btn.clicked.connect(self._hide_recommendations)
+
+        hdr.addWidget(t_lbl)
+        hdr.addWidget(meta_lbl, 1)
+        hdr.addWidget(close_btn)
+        self.rec_layout.addLayout(hdr)
+
+        if not rep.recommendations:
+            empty = QLabel("Нет доступных профильных героев для этой позиции (проверьте загрузку базы героев).")
+            empty.setObjectName("MutedLabel")
+            self.rec_layout.addWidget(empty)
+            self.rec_host.setVisible(True)
+            return
+
+        cards_row = QHBoxLayout()
+        cards_row.setSpacing(8)
+        for rank_idx, rec in enumerate(rep.recommendations, start=1):
+            rc = QFrame()
+            rc.setObjectName("ItemChip")
+            rc.setStyleSheet(
+                "QFrame#ItemChip { background-color: #131b27; border: 1px solid #2b3852; border-radius: 8px; }"
+            )
+            rl = QVBoxLayout(rc)
+            rl.setContentsMargins(10, 8, 10, 8)
+            rl.setSpacing(5)
+
+            top_r = QHBoxLayout()
+            top_r.setSpacing(6)
+            ic = QLabel()
+            ic.setFixedSize(44, 25)
+            hpath = self.icons.assets.get_hero_icon_path(rec.hero_internal_name)
+            if hpath:
+                ic.setPixmap(_rounded_pixmap(QPixmap(str(hpath)), 44, 25, radius=4))
+            nm = QLabel(f"#{rank_idx} {rec.hero_name}")
+            nm.setStyleSheet("color: #f8fafc; font-size: 12px; font-weight: 700; border: none;")
+            sc_col = "#56e37a" if rec.total_score >= 72 else ("#f0b429" if rec.total_score >= 58 else "#94a3b8")
+            sc = QLabel(f"{rec.total_score}")
+            sc.setStyleSheet(
+                f"font-family: 'Exo 2', sans-serif; color: {sc_col}; font-size: 15px; font-weight: 800; border: none;"
+            )
+            top_r.addWidget(ic)
+            top_r.addWidget(nm, 1)
+            top_r.addWidget(sc)
+            rl.addLayout(top_r)
+
+            # Мини-разбивка RecSys факторов
+            parts: list[str] = []
+            if rep.has_personal_pool and rec.bayesian_wr is not None:
+                parts.append(f"Bayes {rec.bayesian_wr:.0f}% ({rec.personal_matches})")
+            parts.append(f"SVD/MU {rec.matchup_score}")
+            parts.append(f"Дыры {rec.gap_fill_score}")
+            if rec.meta_tier:
+                parts.append(f"Тир {rec.meta_tier}")
+            sub = QLabel(" · ".join(parts))
+            sub.setStyleSheet("color: #94a3b8; font-size: 10px; border: none;")
+            sub.setWordWrap(True)
+            rl.addWidget(sub)
+
+            if rec.reasons:
+                rs = QLabel(" · ".join(rec.reasons[:3]))
+                rs.setStyleSheet("color: #c4b5fd; font-size: 10.5px; font-weight: 600; border: none;")
+                rs.setWordWrap(True)
+                rl.addWidget(rs)
+
+            rl.addStretch(1)
+            pick_btn = QPushButton(f"Выбрать на {rep.target_role_name}")
+            pick_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            pick_btn.setStyleSheet(
+                "QPushButton { background-color: #1f1736; color: #e9d5ff; border: 1px solid #7c3aed; "
+                "border-radius: 5px; padding: 4px 8px; font-size: 10.5px; font-weight: 700; }"
+                "QPushButton:hover { background-color: #322157; }"
+            )
+            pick_btn.clicked.connect(lambda _=False, sl=slot, hid=rec.hero_id: self._apply_recommendation(sl, hid))
+            rl.addWidget(pick_btn)
+
+            cards_row.addWidget(rc, 1)
+
+        self.rec_layout.addLayout(cards_row)
+        self.rec_host.setVisible(True)
 
     def _clear_draft(self) -> None:
         for card in self._cards.values():
             card.set_hero_id(0)
+        self._hide_recommendations()
         self._recompute_draft()
 
     def _randomize_draft(self) -> None:
@@ -474,6 +701,15 @@ class DraftSimulatorPage(QWidget):
         if heroes and not self._heroes_loaded:
             for card in self._cards.values():
                 card.populate_heroes(heroes)
+            sorted_heroes = sorted(heroes, key=lambda x: x.label.lower())
+            for idx, cb in enumerate(self._enemy_combos, start=1):
+                cb.blockSignals(True)
+                cb.clear()
+                cb.addItem(f"— Враг {idx} —", 0)
+                for h in sorted_heroes:
+                    cb.addItem(self.icons.hero_icon(h.name), h.label, h.hero_id)
+                cb.setCurrentIndex(0)
+                cb.blockSignals(False)
             self._heroes_loaded = True
             # При первом открытии аккуратно подтягиваем уже выбранные пики из «Команды» (если есть)
             summaries = self.db.get_team_summaries(game_mode=game_mode)
@@ -513,7 +749,9 @@ class DraftSimulatorPage(QWidget):
                 )
             )
 
-        self.sync_matchups_btn.setEnabled(len(slot_inputs) > 0)
+        self.sync_matchups_btn.setEnabled(len(self.selected_hero_ids()) > 0)
+        if self._active_rec_slot > 0 and self.rec_host.isVisible():
+            self._show_recommendations_for_slot(self._active_rec_slot)
 
         # Запускаем оценку (даже если выбрано <5, чтобы показать личные статы на карточках)
         ev: DraftEvaluation | None = None

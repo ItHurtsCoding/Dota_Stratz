@@ -840,3 +840,111 @@ def test_bootstrap_default_team_roster_and_assets_check(tmp_path: Path) -> None:
     win.close()
     win.deleteLater()
     app.processEvents()
+
+
+def test_ds_hypothesis_testing_and_fdr() -> None:
+    from src.models.domain import TeamMatch, TeamMatchPlayer
+    from src.services.stats_hypothesis import benjamini_hochberg_fdr, run_team_hypothesis_tests
+
+    # 1. Проверка Benjamini-Hochberg FDR
+    qs = benjamini_hochberg_fdr([0.001, 0.04, 0.50, 0.90])
+    assert qs[0] < 0.01
+    assert qs[0] <= qs[1] <= qs[2] <= qs[3] <= 1.0
+
+    # 2. Синтетические 20 матчей: проигрыш мида жестко связан с поражениями (10/10 поражений vs 10/10 побед)
+    matches: list[TeamMatch] = []
+    for i in range(20):
+        is_win = i < 10
+        p = TeamMatchPlayer(
+            match_id=i + 1, steam_account_id=10, alias_name="P1", persona_name="P1",
+            hero_id=1, hero_name="AM", hero_internal_name="npc_dota_hero_antimage",
+            is_radiant=True, is_victory=is_win, position="POSITION_1", lane="SAFE_LANE",
+            imp=15 if is_win else -15, award="", kills=8 if is_win else 1, deaths=2 if is_win else 11,
+            assists=5, last_hits=200, denies=5, networth=20000, gpm=600, xpm=650,
+            hero_damage=20000, tower_damage=18000 if is_win else 2000, item_ids=[], is_our_stack=True,
+        )
+        matches.append(
+            TeamMatch(
+                match_id=i + 1, start_timestamp=1700000000 + i * 3600, duration_seconds=2100,
+                game_mode="ALL_PICK_RANKED", team_is_radiant=True, is_victory=is_win,
+                actual_rank=72, is_parsed=True, draft_wr_pct=52.0 if is_win else 48.0,
+                top_lane="TIE", mid_lane="WIN" if is_win else "LOSS", bot_lane="TIE",
+                nw_lead_10m=2500 if is_win else -2500, nw_lead_end=15000 if is_win else -15000,
+                xp_lead_end=10000 if is_win else -10000, avg_imp=15.0 if is_win else -15.0,
+                verdict_tag="Уверенная победа" if is_win else "Проиграли линии",
+                verdict_reason="",
+                nw_leads=[0] * 10 + ([2500] * 16 if is_win else [-2500] * 16),
+                players=[p], all_players=[p],
+            )
+        )
+
+    rep = run_team_hypothesis_tests(matches)
+    assert rep.significant_count >= 1
+    mid_row = next(r for r in rep.rows if "Mid" in r.factor_name)
+    assert mid_row.status == "significant"
+    assert mid_row.p_value < 0.001
+    assert mid_row.q_value < 0.01
+    assert mid_row.effect_value <= -90.0
+
+
+def test_ds_recsys_pick_recommender_bayes_svd(tmp_path: Path) -> None:
+    from src.models.domain import PlayerHeroStat, RoleMetaEntry
+    from src.services.draft_recommender import bayesian_personal_wr, recommend_picks_for_slot
+
+    # 1. Empirical Bayes: 3/3 (100% WR) стягивается ниже, чем 120/200 (60% WR)
+    b_small = bayesian_personal_wr(3, 3)
+    b_large = bayesian_personal_wr(120, 200)
+    assert b_large > b_small
+
+    # 2. RecSys на БД с matchUp (SVD + прямые контрпики + закрытие дыр)
+    db = DatabaseManager(tmp_path / "recsys.db")
+    specs = [
+        (1, "Anti-Mage", "POSITION_1"),
+        (70, "Ursa", "POSITION_1"),
+        (44, "Phantom Assassin", "POSITION_1"),
+        (13, "Puck", "POSITION_2"),
+        (129, "Mars", "POSITION_3"),
+        (14, "Pudge", "POSITION_4"),
+        (119, "Dark Willow", "POSITION_5"),
+        (12, "Phantom Lancer", "POSITION_1"),
+    ]
+    db.upsert_heroes([Hero(h, f"npc_dota_hero_{h}", nm, nm, "agi", 0, None) for h, nm, _ in specs])
+    rm = {f"POSITION_{i}": [] for i in range(1, 6)}
+    for h, nm, mpos in specs:
+        for i in range(1, 6):
+            pos = f"POSITION_{i}"
+            mc = 3000 if pos == mpos else 10
+            rm[pos].append(RoleMetaEntry(h, nm, f"npc_dota_hero_{h}", pos, mc, int(mc * 0.53), 53.0, 82 if pos == mpos else 20, "A" if pos == mpos else "D"))
+    db.replace_overview_role_meta("ALL_PICK_RANKED", rm)
+
+    db.add_or_update_team_member(101, "Carry", "Pos 1", slot=1)
+    db.save_player_stats(
+        101, "ALL_PICK_RANKED", "Carry", 72, 300, 175,
+        [
+            PlayerHeroStat(101, "ALL_PICK_RANKED", 70, "Ursa", 120, 74, 61.7, 6.0),
+            PlayerHeroStat(101, "ALL_PICK_RANKED", 1, "Anti-Mage", 3, 3, 100.0, 4.0),
+        ],
+    )
+    # Ursa синергирует с Puck/Mars и контрит Phantom Lancer
+    db.save_hero_matchups(
+        {
+            70: (
+                [{"hero_id": 13, "match_count": 200, "synergy": 2.8}, {"hero_id": 129, "match_count": 200, "synergy": 2.4}],
+                [{"hero_id": 12, "match_count": 300, "synergy": 3.5}],
+            )
+        },
+        bracket_basic="DIVINE_IMMORTAL",
+    )
+
+    rep = recommend_picks_for_slot(
+        db=db, target_slot=1, target_account_id=101, target_player_name="Carry",
+        ally_slots={2: 13, 3: 129, 4: 14, 5: 119}, enemy_hero_ids=[12],
+        game_mode="ALL_PICK_RANKED", top_k=3,
+    )
+    assert rep.svd_rank >= 2
+    assert len(rep.recommendations) >= 2
+    # Ursa должна занять #1 (высокий Bayes WR + синергия + контрпик + Рошан + Laning)
+    assert rep.recommendations[0].hero_id == 70
+    assert rep.recommendations[0].enemy_counter_avg == 3.5
+    # Запрещенные (уже выбранный враг PL #12 и офф-роль герои) не должны попадать в рекомендации
+    assert all(r.hero_id != 12 and r.hero_id in (1, 70, 44) for r in rep.recommendations)

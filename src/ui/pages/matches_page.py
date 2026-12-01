@@ -27,6 +27,7 @@ from src.config import GAME_MODES, GAME_MODES_BY_CODE, format_relative_time, for
 from src.database.db import DatabaseManager
 from src.models.domain import TeamMatch, TeamMatchPlayer
 from src.services.match_analyzer import analyze_match_detailed, compute_team_error_analytics
+from src.services.stats_hypothesis import run_team_hypothesis_tests
 from src.ui.icon_cache import IconCache
 from src.ui.match_widgets import (
     LANE_BADGE_SPEC,
@@ -992,7 +993,91 @@ class MatchesPage(QWidget):
 
         mid.addWidget(loss_card, 10)
         mid.addWidget(prof_card, 15)
-        w_lay.addLayout(mid, 1)
+        w_lay.addLayout(mid)
+
+        # 3. Data Science блок: Проверка статистических гипотез (Fisher Exact + Mann-Whitney U + Benjamini-Hochberg FDR)
+        hyp = run_team_hypothesis_tests(matches)
+        hyp_card = QFrame()
+        hyp_card.setObjectName("Card")
+        hl = QVBoxLayout(hyp_card)
+        hl.setContentsMargins(14, 12, 14, 14)
+        hl.setSpacing(8)
+
+        h_hdr = QHBoxLayout()
+        h_title = QLabel("Статистическая значимость факторов (A/B · Fisher Exact · Mann–Whitney U · FDR)")
+        h_title.setObjectName("SectionTitle")
+        h_meta = QLabel(f"Выборка: {hyp.sample_matches} игр ({hyp.wins}В – {hyp.losses}П) · порог α = 0.05")
+        h_meta.setObjectName("MutedLabel")
+        h_hdr.addWidget(h_title)
+        h_hdr.addStretch(1)
+        h_hdr.addWidget(h_meta)
+        hl.addLayout(h_hdr)
+
+        head_col = "#56e37a" if hyp.significant_count > 0 else ("#f0b429" if hyp.nominal_count > 0 else "#94a3b8")
+        h_summary = QLabel(hyp.headline)
+        h_summary.setWordWrap(True)
+        h_summary.setStyleSheet(f"color: {head_col}; font-size: 12px; font-weight: 600;")
+        hl.addWidget(h_summary)
+
+        if hyp.rows:
+            htable = QTableWidget(len(hyp.rows), 7)
+            htable.setHorizontalHeaderLabels(
+                ["Фактор", "Тест", "С фактором / Поб.", "Без фактора / Пор.", "Эффект", "p-value / q (FDR)", "Вывод"]
+            )
+            htable.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+            htable.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+            htable.setAlternatingRowColors(True)
+            htable.verticalHeader().setVisible(False)
+            htable.verticalHeader().setDefaultSectionSize(31)
+            hh = htable.horizontalHeader()
+            hh.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+            for ci in range(1, 6):
+                hh.setSectionResizeMode(ci, QHeaderView.ResizeMode.ResizeToContents)
+            hh.setSectionResizeMode(6, QHeaderView.ResizeMode.Stretch)
+
+            for r_i, row in enumerate(hyp.rows):
+                f_it = QTableWidgetItem(row.factor_name)
+                if row.status == "significant":
+                    f_it.setForeground(QColor("#f8fafc"))
+                elif row.status == "nominal":
+                    f_it.setForeground(QColor("#fde68a"))
+                else:
+                    f_it.setForeground(QColor("#94a3b8"))
+                htable.setItem(r_i, 0, f_it)
+
+                t_it = QTableWidgetItem(row.test_type)
+                t_it.setForeground(QColor("#7dd3fc" if row.test_type == "Fisher Exact" else "#c084fc"))
+                htable.setItem(r_i, 1, t_it)
+
+                htable.setItem(r_i, 2, QTableWidgetItem(row.group_a_label))
+                htable.setItem(r_i, 3, QTableWidgetItem(row.group_b_label))
+
+                ef_it = QTableWidgetItem(row.effect_label)
+                if row.test_type == "Fisher Exact":
+                    ef_col = "#ff6b6b" if row.effect_value <= -20 else ("#56e37a" if row.effect_value >= 20 else "#cbd5e1")
+                else:
+                    ef_col = "#56e37a" if row.effect_value >= 0.35 else ("#ff6b6b" if row.effect_value <= -0.35 else "#cbd5e1")
+                ef_it.setForeground(QColor(ef_col))
+                htable.setItem(r_i, 4, ef_it)
+
+                pq_it = QTableWidgetItem(f"p={row.p_value:.3f} · q={row.q_value:.3f}")
+                pq_it.setForeground(
+                    QColor("#56e37a" if row.status == "significant" else ("#f0b429" if row.status == "nominal" else "#64748b"))
+                )
+                htable.setItem(r_i, 5, pq_it)
+
+                v_it = QTableWidgetItem(row.verdict_text)
+                v_it.setForeground(
+                    QColor("#56e37a" if row.status == "significant" else ("#f0b429" if row.status == "nominal" else "#64748b"))
+                )
+                htable.setItem(r_i, 6, v_it)
+
+            table_h = min(460, 34 + 31 * len(hyp.rows) + 6)
+            htable.setMinimumHeight(table_h)
+            htable.setMaximumHeight(table_h)
+            hl.addWidget(htable)
+
+        w_lay.addWidget(hyp_card)
         w_lay.addStretch(1)
 
         self.analytics_scroll.setWidget(wrapper)
