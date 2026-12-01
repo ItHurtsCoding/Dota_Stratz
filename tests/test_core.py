@@ -7,6 +7,7 @@ import pytest
 
 from src.api.stratz_client import StratzCallResult
 from src.config import (
+    compute_average_team_rank,
     compute_meta_tier,
     format_relative_time,
     format_season_rank,
@@ -253,6 +254,10 @@ def test_format_season_rank() -> None:
     assert format_season_rank(73) == "Divine 3"
     assert format_season_rank(80) == "Immortal"
     assert format_season_rank(None) == "Без ранга"
+    avg_medal, avg_mmr, spread = compute_average_team_rank([62, 71, 72, 55, 73])
+    assert avg_medal == "Ancient 5"
+    assert 4000 <= avg_mmr <= 5000
+    assert spread == "Legend 5 – Divine 3"
 
 
 def test_slug_helpers() -> None:

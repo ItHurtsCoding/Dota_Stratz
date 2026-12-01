@@ -8,7 +8,7 @@ from pathlib import Path
 from dotenv import load_dotenv, set_key
 
 # Версия приложения (с каждым новым изменением +0.0.1; после 1.0.10 -> 1.1.0)
-APP_VERSION = "1.0.9"
+APP_VERSION = "1.0.10"
 
 # Корневая директория проекта (E:\stratz)
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -146,6 +146,59 @@ def format_season_rank(season_rank: int | None) -> str:
     if tier == 8:
         return "Immortal"
     return f"{tier_name} {star}" if star > 0 else tier_name
+
+
+# Приблизительные пороги MMR для медалей Dota 2 (линейный индекс 0..35: Herald 1 .. Immortal)
+MEDAL_STEP_MMR: tuple[int, ...] = (
+    150, 300, 460, 610, 770,        # Herald 1–5 (0..4)
+    920, 1080, 1230, 1390, 1540,    # Guardian 1–5 (5..9)
+    1700, 1850, 2000, 2150, 2310,   # Crusader 1–5 (10..14)
+    2460, 2620, 2770, 2930, 3080,   # Archon 1–5 (15..19)
+    3230, 3390, 3540, 3700, 3850,   # Legend 1–5 (20..24)
+    4000, 4160, 4310, 4460, 4620,   # Ancient 1–5 (25..29)
+    4820, 5020, 5220, 5420, 5620,   # Divine 1–5 (30..34)
+    6000,                           # Immortal (35)
+)
+
+
+def _season_rank_to_step(season_rank: int) -> int:
+    tier = season_rank // 10
+    star = season_rank % 10
+    if tier >= 8:
+        return 35
+    if tier < 1:
+        return 0
+    clamped_star = max(1, min(5, star if star > 0 else 1))
+    return (tier - 1) * 5 + (clamped_star - 1)
+
+
+def _step_to_season_rank(step: int) -> int:
+    s = max(0, min(35, int(step)))
+    if s >= 35:
+        return 80
+    tier = (s // 5) + 1
+    star = (s % 5) + 1
+    return tier * 10 + star
+
+
+def compute_average_team_rank(season_ranks: list[int | None]) -> tuple[str, int, str]:
+    """
+    Вычисляет средний рейтинг команды по корректной 5-звёздочной шкале медалей Dota 2.
+    Возвращает: (название средней медали, ~средний MMR, строка диапазона 'Min – Max').
+    """
+    valid = [int(r) for r in season_ranks if r is not None and int(r) >= 11]
+    if not valid:
+        return "Без ранга", 0, ""
+
+    steps = [_season_rank_to_step(r) for r in valid]
+    avg_step = int(round(sum(steps) / len(steps)))
+    avg_medal = format_season_rank(_step_to_season_rank(avg_step))
+    avg_mmr = int(round(sum(MEDAL_STEP_MMR[st] for st in steps) / len(steps) / 10.0) * 10)
+
+    min_medal = format_season_rank(_step_to_season_rank(min(steps)))
+    max_medal = format_season_rank(_step_to_season_rank(max(steps)))
+    spread = min_medal if min_medal == max_medal else f"{min_medal} – {max_medal}"
+    return avg_medal, avg_mmr, spread
 
 
 def format_relative_time(utc_iso: str) -> str:

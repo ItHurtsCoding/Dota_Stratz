@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
 
 from src.config import (
     GAME_MODES_BY_CODE,
+    compute_average_team_rank,
     format_relative_time,
     format_season_rank,
 )
@@ -356,12 +357,14 @@ class OverviewPage(QWidget):
         self.patch_card = StatCard("Актуальный патч")
         self.leader_card = StatCard("Король 7k+ меты")
         self.last_match_kpi_card = StatCard("Последний матч команды")
+        self.avg_rank_card = StatCard("Средний рейтинг команды")
         self.team_card = StatCard("Форма команды")
 
         cards_row.addWidget(self.patch_card, 0, 0)
         cards_row.addWidget(self.leader_card, 0, 1)
         cards_row.addWidget(self.last_match_kpi_card, 0, 2)
-        cards_row.addWidget(self.team_card, 0, 3)
+        cards_row.addWidget(self.avg_rank_card, 0, 3)
+        cards_row.addWidget(self.team_card, 0, 4)
         root.addLayout(cards_row)
 
         # ------------------------------------------------------------------
@@ -1022,8 +1025,19 @@ class OverviewPage(QWidget):
         else:
             self.last_match_kpi_card.set_data("Нет матчей", "Обновите вкладку «Матчи»")
 
-        # 4. Команда KPI
+        # 4. Средний рейтинг команды + Форма команды KPI
         summaries = self.db.get_team_summaries(game_mode=game_mode)
+        avg_medal, avg_mmr, spread = compute_average_team_rank([s.season_rank for s in summaries])
+        if avg_mmr > 0:
+            mmr_txt = f"~{avg_mmr:,} MMR".replace(",", " ")
+            self.avg_rank_card.set_data(
+                avg_medal,
+                f"{mmr_txt} · {spread}" if spread else mmr_txt,
+                value_color="#58c4dc",
+            )
+        else:
+            self.avg_rank_card.set_data("Без ранга", "Обновите профили команды")
+
         total_m = sum(s.match_count for s in summaries)
         total_w = sum(s.win_count for s in summaries)
         avg_wr = (total_w / total_m * 100.0) if total_m > 0 else 0.0
