@@ -956,3 +956,53 @@ def test_ds_recsys_pick_recommender_bayes_svd(tmp_path: Path) -> None:
     assert rep.recommendations[0].enemy_counter_avg == 3.5
     # Запрещенные (уже выбранный враг PL #12 и офф-роль герои) не должны попадать в рекомендации
     assert all(r.hero_id != 12 and r.hero_id in (1, 70, 44) for r in rep.recommendations)
+
+
+def test_ds_easy_hard_lane_mapping_and_ml_shap(tmp_path: Path) -> None:
+    from src.models.domain import TeamMatch
+    from src.services.draft_analyzer import DraftSlotInput, evaluate_team_draft
+    from src.services.draft_ml_model import predict_draft_win_probability
+    from src.services.stats_hypothesis import resolve_team_lanes
+
+    # 1. Radiant: Easy = Bot (Pos 1+5), Hard = Top (Pos 3+4); Dire: Easy = Top, Hard = Bot
+    m_rad = TeamMatch(
+        match_id=1, start_timestamp=0, duration_seconds=2000, game_mode="ALL_PICK_RANKED",
+        team_is_radiant=True, is_victory=True, actual_rank=70, is_parsed=True,
+        draft_wr_pct=50.0, top_lane="LOSS", mid_lane="TIE", bot_lane="WIN",
+        nw_lead_10m=0, nw_lead_end=0, xp_lead_end=0, avg_imp=0.0, verdict_tag="", verdict_reason="",
+    )
+    m_dire = TeamMatch(
+        match_id=2, start_timestamp=0, duration_seconds=2000, game_mode="ALL_PICK_RANKED",
+        team_is_radiant=False, is_victory=True, actual_rank=70, is_parsed=True,
+        draft_wr_pct=50.0, top_lane="LOSS", mid_lane="TIE", bot_lane="WIN",
+        nw_lead_10m=0, nw_lead_end=0, xp_lead_end=0, avg_imp=0.0, verdict_tag="", verdict_reason="",
+    )
+    assert resolve_team_lanes(m_rad) == ("WIN", "TIE", "LOSS")    # Radiant: Easy=WIN(bot), Hard=LOSS(top)
+    assert resolve_team_lanes(m_dire) == ("LOSS", "TIE", "WIN")   # Dire:    Easy=LOSS(top), Hard=WIN(bot)
+
+    # 2. ML P(Win) + точная аддитивность SHAP (base_prob + sum(SHAP) == win_prob)
+    db = DatabaseManager(tmp_path / "ml_shap.db")
+    hero_list = [
+        Hero(42, "npc_dota_hero_skeleton_king", "Wraith King", "Wraith King", "str", 0, None),
+        Hero(13, "npc_dota_hero_puck", "Puck", "Puck", "int", 0, None),
+        Hero(129, "npc_dota_hero_mars", "Mars", "Mars", "str", 0, None),
+        Hero(14, "npc_dota_hero_pudge", "Pudge", "Pudge", "str", 0, None),
+        Hero(50, "npc_dota_hero_dazzle", "Dazzle", "Dazzle", "all", 0, None),
+    ]
+    db.upsert_heroes(hero_list)
+    slots = [
+        DraftSlotInput(1, "Carry", 0, "P1", hero_list[0]),
+        DraftSlotInput(2, "Mid", 0, "P2", hero_list[1]),
+        DraftSlotInput(3, "Offlane", 0, "P3", hero_list[2]),
+        DraftSlotInput(4, "Soft Support", 0, "P4", hero_list[3]),
+        DraftSlotInput(5, "Hard Support", 0, "P5", hero_list[4]),
+    ]
+    ev = evaluate_team_draft(db, slots, "ALL_PICK_RANKED")
+    ml = predict_draft_win_probability(db, slots, ev, game_mode="ALL_PICK_RANKED")
+    assert 5.0 <= ml.win_prob_pct <= 95.0
+    assert 0.55 <= ml.cv_roc_auc <= 1.0
+    assert 0.05 <= ml.cv_brier <= 0.30
+    assert len(ml.contributions) >= 8
+    # Точная аддитивность SHAP с точностью округления до 0.5%
+    reconstructed = ml.base_prob_pct + sum(c.shap_pct for c in ml.contributions)
+    assert abs(reconstructed - ml.win_prob_pct) <= 0.6

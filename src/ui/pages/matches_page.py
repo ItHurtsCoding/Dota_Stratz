@@ -995,18 +995,77 @@ class MatchesPage(QWidget):
         mid.addWidget(prof_card, 15)
         w_lay.addLayout(mid)
 
-        # 3. Data Science блок: Проверка статистических гипотез (Fisher Exact + Mann-Whitney U + Benjamini-Hochberg FDR)
+        # 3. Data Science блок: Линии (Easy / Mid / Hard с учётом Radiant/Dire) + User-Friendly Проверка гипотез
         hyp = run_team_hypothesis_tests(matches)
+
+        if hyp.lane_summary:
+            lanes_card = QFrame()
+            lanes_card.setObjectName("Card")
+            lc_lay = QVBoxLayout(lanes_card)
+            lc_lay.setContentsMargins(14, 12, 14, 12)
+            lc_lay.setSpacing(8)
+
+            lh = QHBoxLayout()
+            lt_lbl = QLabel("Статистика линий команды (с учётом стороны Radiant / Dire)")
+            lt_lbl.setObjectName("SectionTitle")
+            ls_lbl = QLabel("Easy Lane = Pos 1 + 5 · Mid Lane = Pos 2 · Hard Lane = Pos 3 + 4")
+            ls_lbl.setObjectName("MutedLabel")
+            lh.addWidget(lt_lbl)
+            lh.addStretch(1)
+            lh.addWidget(ls_lbl)
+            lc_lay.addLayout(lh)
+
+            l_row = QHBoxLayout()
+            l_row.setSpacing(10)
+            for ls in hyp.lane_summary:
+                box = QFrame()
+                box.setObjectName("ItemChip")
+                bl = QVBoxLayout(box)
+                bl.setContentsMargins(12, 9, 12, 9)
+                bl.setSpacing(4)
+
+                top_l = QHBoxLayout()
+                nm_l = QLabel(ls.lane_label)
+                nm_l.setStyleSheet("color: #f0f4f8; font-size: 12px; font-weight: 700; border: none;")
+                pct_col = "#56e37a" if ls.lane_win_pct >= 50 else ("#ff7b7b" if ls.lane_win_pct < 35 else "#f0b429")
+                pct_l = QLabel(f"{ls.lane_win_pct:.0f}% побед линии")
+                pct_l.setStyleSheet(f"color: {pct_col}; font-size: 11.5px; font-weight: 800; border: none;")
+                top_l.addWidget(nm_l)
+                top_l.addStretch(1)
+                top_l.addWidget(pct_l)
+                bl.addLayout(top_l)
+
+                rec_l = QLabel(
+                    f"Линия: {ls.lane_won}В – {ls.lane_tied}Н – {ls.lane_lost}П  (всего {ls.games} игр)"
+                )
+                rec_l.setStyleSheet("color: #94a3b8; font-size: 11px; border: none;")
+                bl.addWidget(rec_l)
+
+                wr_parts: list[str] = []
+                if ls.match_wr_when_won is not None:
+                    wr_parts.append(f"Выиграли линию → WR матча {ls.match_wr_when_won:.0f}%")
+                if ls.match_wr_when_lost is not None:
+                    wr_parts.append(f"Проиграли → {ls.match_wr_when_lost:.0f}%")
+                if wr_parts:
+                    imp_l = QLabel(" · ".join(wr_parts))
+                    imp_l.setWordWrap(True)
+                    imp_l.setStyleSheet("color: #dbe4f0; font-size: 11px; font-weight: 600; border: none;")
+                    bl.addWidget(imp_l)
+
+                l_row.addWidget(box, 1)
+            lc_lay.addLayout(l_row)
+            w_lay.addWidget(lanes_card)
+
         hyp_card = QFrame()
         hyp_card.setObjectName("Card")
         hl = QVBoxLayout(hyp_card)
         hl.setContentsMargins(14, 12, 14, 14)
-        hl.setSpacing(8)
+        hl.setSpacing(10)
 
         h_hdr = QHBoxLayout()
-        h_title = QLabel("Статистическая значимость факторов (A/B · Fisher Exact · Mann–Whitney U · FDR)")
+        h_title = QLabel("Что реально влияет на победы и поражения (Data Science · A/B анализ)")
         h_title.setObjectName("SectionTitle")
-        h_meta = QLabel(f"Выборка: {hyp.sample_matches} игр ({hyp.wins}В – {hyp.losses}П) · порог α = 0.05")
+        h_meta = QLabel(f"Выборка: {hyp.sample_matches} игр ({hyp.wins}В – {hyp.losses}П) · Fisher Exact / Mann–Whitney + FDR")
         h_meta.setObjectName("MutedLabel")
         h_hdr.addWidget(h_title)
         h_hdr.addStretch(1)
@@ -1016,13 +1075,45 @@ class MatchesPage(QWidget):
         head_col = "#56e37a" if hyp.significant_count > 0 else ("#f0b429" if hyp.nominal_count > 0 else "#94a3b8")
         h_summary = QLabel(hyp.headline)
         h_summary.setWordWrap(True)
-        h_summary.setStyleSheet(f"color: {head_col}; font-size: 12px; font-weight: 600;")
+        h_summary.setStyleSheet(f"color: {head_col}; font-size: 12.5px; font-weight: 700;")
         hl.addWidget(h_summary)
 
+        # User-Friendly карточки главных выводов простым языком
+        if hyp.takeaways:
+            tk_row = QHBoxLayout()
+            tk_row.setSpacing(10)
+            for lvl, t_head, t_body in hyp.takeaways:
+                if lvl == "danger":
+                    bg, bdr, fg = "#2a1419", "#7d2833", "#ff7b7b"
+                elif lvl == "good":
+                    bg, bdr, fg = "#12291c", "#24663c", "#56e37a"
+                elif lvl == "warn":
+                    bg, bdr, fg = "#261f10", "#6b501d", "#f0b429"
+                else:
+                    bg, bdr, fg = "#131b26", "#263549", "#94a3b8"
+                t_box = QFrame()
+                t_box.setStyleSheet(
+                    f"QFrame {{ background-color: {bg}; border: 1px solid {bdr}; border-radius: 8px; }}"
+                )
+                tl = QVBoxLayout(t_box)
+                tl.setContentsMargins(12, 9, 12, 9)
+                tl.setSpacing(4)
+                th = QLabel(t_head)
+                th.setWordWrap(True)
+                th.setStyleSheet(f"color: {fg}; font-size: 12px; font-weight: 800; border: none;")
+                tb = QLabel(t_body)
+                tb.setWordWrap(True)
+                tb.setStyleSheet("color: #dbe4f0; font-size: 11px; border: none;")
+                tl.addWidget(th)
+                tl.addWidget(tb)
+                tl.addStretch(1)
+                tk_row.addWidget(t_box, 1)
+            hl.addLayout(tk_row)
+
         if hyp.rows:
-            htable = QTableWidget(len(hyp.rows), 7)
+            htable = QTableWidget(len(hyp.rows), 6)
             htable.setHorizontalHeaderLabels(
-                ["Фактор", "Тест", "С фактором / Поб.", "Без фактора / Пор.", "Эффект", "p-value / q (FDR)", "Вывод"]
+                ["Что проверяем", "Когда фактор есть / Поб.", "Без фактора / Пор.", "Влияние", "Уверенность (p / q)", "Вердикт"]
             )
             htable.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
             htable.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
@@ -1031,12 +1122,18 @@ class MatchesPage(QWidget):
             htable.verticalHeader().setDefaultSectionSize(31)
             hh = htable.horizontalHeader()
             hh.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
-            for ci in range(1, 6):
+            for ci in range(1, 5):
                 hh.setSectionResizeMode(ci, QHeaderView.ResizeMode.ResizeToContents)
-            hh.setSectionResizeMode(6, QHeaderView.ResizeMode.Stretch)
+            hh.setSectionResizeMode(5, QHeaderView.ResizeMode.ResizeToContents)
 
             for r_i, row in enumerate(hyp.rows):
+                tip = (
+                    f"{row.plain_explanation}\n"
+                    f"Статистический тест: {row.test_type} · p-value = {row.p_value:.4f} · "
+                    f"q-value (Benjamini–Hochberg FDR) = {row.q_value:.4f} · n = {row.sample_size}"
+                )
                 f_it = QTableWidgetItem(row.factor_name)
+                f_it.setToolTip(tip)
                 if row.status == "significant":
                     f_it.setForeground(QColor("#f8fafc"))
                 elif row.status == "nominal":
@@ -1045,34 +1142,39 @@ class MatchesPage(QWidget):
                     f_it.setForeground(QColor("#94a3b8"))
                 htable.setItem(r_i, 0, f_it)
 
-                t_it = QTableWidgetItem(row.test_type)
-                t_it.setForeground(QColor("#7dd3fc" if row.test_type == "Fisher Exact" else "#c084fc"))
-                htable.setItem(r_i, 1, t_it)
+                ga = QTableWidgetItem(row.group_a_label)
+                ga.setToolTip(tip)
+                htable.setItem(r_i, 1, ga)
 
-                htable.setItem(r_i, 2, QTableWidgetItem(row.group_a_label))
-                htable.setItem(r_i, 3, QTableWidgetItem(row.group_b_label))
+                gb = QTableWidgetItem(row.group_b_label)
+                gb.setToolTip(tip)
+                htable.setItem(r_i, 2, gb)
 
                 ef_it = QTableWidgetItem(row.effect_label)
+                ef_it.setToolTip(tip)
                 if row.test_type == "Fisher Exact":
                     ef_col = "#ff6b6b" if row.effect_value <= -20 else ("#56e37a" if row.effect_value >= 20 else "#cbd5e1")
                 else:
                     ef_col = "#56e37a" if row.effect_value >= 0.35 else ("#ff6b6b" if row.effect_value <= -0.35 else "#cbd5e1")
                 ef_it.setForeground(QColor(ef_col))
-                htable.setItem(r_i, 4, ef_it)
+                htable.setItem(r_i, 3, ef_it)
 
-                pq_it = QTableWidgetItem(f"p={row.p_value:.3f} · q={row.q_value:.3f}")
+                conf_txt = f"{row.confidence_pct}%  (p={row.p_value:.3f}, q={row.q_value:.3f})"
+                pq_it = QTableWidgetItem(conf_txt)
+                pq_it.setToolTip(tip)
                 pq_it.setForeground(
                     QColor("#56e37a" if row.status == "significant" else ("#f0b429" if row.status == "nominal" else "#64748b"))
                 )
-                htable.setItem(r_i, 5, pq_it)
+                htable.setItem(r_i, 4, pq_it)
 
                 v_it = QTableWidgetItem(row.verdict_text)
+                v_it.setToolTip(tip)
                 v_it.setForeground(
                     QColor("#56e37a" if row.status == "significant" else ("#f0b429" if row.status == "nominal" else "#64748b"))
                 )
-                htable.setItem(r_i, 6, v_it)
+                htable.setItem(r_i, 5, v_it)
 
-            table_h = min(460, 34 + 31 * len(hyp.rows) + 6)
+            table_h = min(580, 38 + 31 * len(hyp.rows) + 8)
             htable.setMinimumHeight(table_h)
             htable.setMaximumHeight(table_h)
             hl.addWidget(htable)

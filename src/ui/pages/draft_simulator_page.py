@@ -25,6 +25,7 @@ from src.services.draft_analyzer import (
     evaluate_team_draft,
     generate_random_draft,
 )
+from src.services.draft_ml_model import DraftMLPrediction, predict_draft_win_probability
 from src.services.draft_recommender import DraftRecommendationReport, recommend_picks_for_slot
 from src.ui.icon_cache import HERO_ICON_SIZE, IconCache
 from src.ui.widgets import TopStartComboBox
@@ -58,6 +59,40 @@ def _rounded_pixmap(src: QPixmap, w: int, h: int, radius: int = 6) -> QPixmap:
     p.drawPixmap(dx, dy, scaled)
     p.end()
     return out
+
+
+class ShapDivergingBar(QWidget):
+    """Горизонтальная расходящаяся от нуля полоска SHAP-вклада (+зелёный вправо, −красный влево)."""
+
+    def __init__(self, shap_pct: float, max_abs: float = 14.0) -> None:
+        super().__init__()
+        self._val = float(shap_pct)
+        self._max_abs = max(4.0, float(max_abs))
+        self.setFixedHeight(14)
+        self.setMinimumWidth(140)
+
+    def paintEvent(self, _event) -> None:
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        w, h = self.width(), self.height()
+        mid = w / 2.0
+
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor("#10161f"))
+        p.drawRoundedRect(QRectF(0, 2, w, h - 4), 3.0, 3.0)
+
+        ratio = min(1.0, abs(self._val) / self._max_abs)
+        bar_w = ratio * (w / 2.0 - 2.0)
+        if self._val > 0.05:
+            p.setBrush(QColor("#2ea043"))
+            p.drawRoundedRect(QRectF(mid, 2, max(3.0, bar_w), h - 4), 2.5, 2.5)
+        elif self._val < -0.05:
+            p.setBrush(QColor("#dc3545"))
+            p.drawRoundedRect(QRectF(mid - max(3.0, bar_w), 2, max(3.0, bar_w), h - 4), 2.5, 2.5)
+
+        p.setBrush(QColor("#64748b"))
+        p.drawRect(QRectF(mid - 0.6, 0, 1.2, h))
+        p.end()
 
 
 class DraftSlotCard(QFrame):
@@ -1317,6 +1352,108 @@ class DraftSimulatorPage(QWidget):
             self.result_layout.addWidget(vs_card)
 
         self.result_layout.addWidget(verdict_card)
+
+        # ==================================================================
+        # Карточка 1.8: ML Прогноз вероятности победы P(Win) + SHAP Waterfall
+        # ==================================================================
+        ml_pred: DraftMLPrediction | None = None
+        try:
+            ml_pred = predict_draft_win_probability(
+                db=self.db,
+                slots=slot_inputs,
+                evaluation=ev,
+                enemy_hero_ids=self.enemy_hero_ids(),
+                game_mode=self._current_game_mode,
+            )
+        except Exception:
+            ml_pred = None
+
+        if ml_pred is not None:
+            ml_card = QFrame()
+            ml_card.setObjectName("Card")
+            ml_card.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
+            m_lay = QVBoxLayout(ml_card)
+            m_lay.setSizeConstraint(QVBoxLayout.SizeConstraint.SetMinimumSize)
+            m_lay.setContentsMargins(16, 12, 16, 14)
+            m_lay.setSpacing(8)
+
+            if ml_pred.verdict_level == "good":
+                mfg, mbg, mbd = "#56e37a", "#133624", "#256d46"
+            elif ml_pred.verdict_level == "normal":
+                mfg, mbg, mbd = "#f0b429", "#332810", "#7c5e17"
+            else:
+                mfg, mbg, mbd = "#ff6b6b", "#3b171b", "#7d2c35"
+
+            mh = QHBoxLayout()
+            mh.setSpacing(10)
+            mt = QLabel("ML Прогноз победы P(Win) + SHAP-объяснение")
+            mt.setObjectName("SectionTitle")
+
+            prob_pill = QLabel(f"P(Win): {ml_pred.win_prob_pct:.1f}%  ·  {ml_pred.verdict_label}")
+            prob_pill.setStyleSheet(
+                f"background-color: {mbg}; color: {mfg}; border: 1px solid {mbd}; "
+                "border-radius: 6px; padding: 3px 10px; font-family: 'Exo 2', sans-serif; "
+                "font-size: 12.5px; font-weight: 800;"
+            )
+            m_meta = QLabel(
+                f"LogisticRegression (5-fold CV) · ROC-AUC {ml_pred.cv_roc_auc:.2f} · "
+                f"Brier {ml_pred.cv_brier:.2f} · {ml_pred.real_matches_used} матчей команды + "
+                f"{ml_pred.total_train_rows - ml_pred.real_matches_used} Immortal"
+            )
+            m_meta.setObjectName("MutedLabel")
+            mh.addWidget(mt)
+            mh.addWidget(prob_pill)
+            mh.addStretch(1)
+            mh.addWidget(m_meta)
+            m_lay.addLayout(mh)
+
+            top_contribs = ml_pred.contributions[:7]
+            max_abs = max((abs(c.shap_pct) for c in top_contribs), default=8.0)
+            max_abs = max(6.0, max_abs * 1.15)
+
+            for c in top_contribs:
+                crow = QHBoxLayout()
+                crow.setSpacing(8)
+                crow.setContentsMargins(0, 1, 0, 1)
+
+                lbl_f = QLabel(c.feature_label)
+                lbl_f.setFixedWidth(168)
+                lbl_f.setStyleSheet("color: #e2e8f0; font-size: 11.5px; font-weight: 600;")
+
+                lbl_v = QLabel(c.raw_value_str)
+                lbl_v.setFixedWidth(84)
+                lbl_v.setStyleSheet("color: #7c8da5; font-size: 10.5px; font-weight: 600;")
+
+                bar = ShapDivergingBar(c.shap_pct, max_abs=max_abs)
+                bar.setToolTip(
+                    f"{c.feature_label} ({c.raw_value_str})\n"
+                    f"Вклад в вероятность победы: {c.shap_pct:+.1f}% (log-odds SHAP: {c.shap_logit:+.3f})"
+                )
+
+                val_col = "#56e37a" if c.shap_pct > 0.05 else ("#ff6b6b" if c.shap_pct < -0.05 else "#94a3b8")
+                lbl_s = QLabel(f"{c.shap_pct:+.1f}%")
+                lbl_s.setFixedWidth(56)
+                lbl_s.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+                lbl_s.setStyleSheet(
+                    f"font-family: 'Exo 2', sans-serif; color: {val_col}; font-size: 11.5px; font-weight: 800;"
+                )
+
+                crow.addWidget(lbl_f)
+                crow.addWidget(lbl_v)
+                crow.addWidget(bar, 1)
+                crow.addWidget(lbl_s)
+                m_lay.addLayout(crow)
+
+            shap_sum = ml_pred.win_prob_pct - ml_pred.base_prob_pct
+            eq_lbl = QLabel(
+                f"База модели {ml_pred.base_prob_pct:.1f}%  +  Σ SHAP ({shap_sum:+.1f}%)  =  "
+                f"Итог P(Win) {ml_pred.win_prob_pct:.1f}%"
+            )
+            eq_lbl.setAlignment(Qt.AlignmentFlag.AlignRight)
+            eq_lbl.setStyleSheet("color: #8798b0; font-size: 10.5px; font-weight: 600; margin-top: 2px;")
+            m_lay.addWidget(eq_lbl)
+
+            self.result_layout.addWidget(ml_card)
 
         # ==================================================================
         # Карточка 2: Против каких 3–5 героев хорош КАЖДЫЙ наш герой (без объяснений)

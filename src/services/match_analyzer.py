@@ -302,7 +302,13 @@ def analyze_match_detailed(
             )
         )
     if stomped_against >= 1:
-        bad_l_names = [n for n, code in (("Топ", match.top_lane), ("Мид", match.mid_lane), ("Бот", match.bot_lane)) if code == "STOMPED"]
+        easy_l = match.bot_lane if match.team_is_radiant else match.top_lane
+        hard_l = match.top_lane if match.team_is_radiant else match.bot_lane
+        bad_l_names = [
+            n
+            for n, code in (("Easy Lane", easy_l), ("Mid Lane", match.mid_lane), ("Hard Lane", hard_l))
+            if code == "STOMPED"
+        ]
         mistakes.append(
             MatchMistake(
                 severity="high",

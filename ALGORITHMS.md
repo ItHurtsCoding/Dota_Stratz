@@ -1,6 +1,6 @@
 # Математические формулы и алгоритмы Dota 2 Meta Tracker
 
-Этот документ содержит **все точные формулы, веса, пороги и эвристики**, по которым работают аналитические модули приложения (`v1.3.0`).
+Этот документ содержит **все точные формулы, веса, пороги и эвристики**, по которым работают аналитические модули приложения (`v1.4.0`).
 Каждая формула напрямую соответствует исходному коду в `src/`.
 
 ## Содержание
@@ -304,16 +304,20 @@ $$\overline{\text{WR}}_{\text{team}} = \frac{\sum_{i=1}^{5} W_i}{\sum_{i=1}^{5} 
 
 ## Где здесь точки роста для Data Science / ML
 
-### Реализованные Data Science модули (`v1.3.0`)
+### Реализованные Data Science модули (`v1.4.0`)
 
 #### A. Проверка статистических гипотез и FDR («Ошибки команды»)
 **Файл:** `src/services/stats_hypothesis.py` → `run_team_hypothesis_tests(...)`
-- **Бинарные факторы ($2 \times 2$):** точный двусторонний тест Фишера (`scipy.stats.fisher_exact`) + Effect Size $\Delta \text{WR} = \text{WR}_1 - \text{WR}_0$.
+- **Корректная привязка линий Dota 2 (Radiant vs Dire):**
+  - **Easy Lane (`Pos 1 + Pos 5`)**: `Bot` за Radiant, `Top` за Dire;
+  - **Mid Lane (`Pos 2`)**: `Mid` за обе стороны;
+  - **Hard Lane (`Pos 3 + Pos 4`)**: `Top` за Radiant, `Bot` за Dire.
+- **Бинарные факторы ($2 \times 2$):** точный двусторонний тест Фишера (`scipy.stats.fisher_exact`) + Effect Size $\Delta \text{WR} = \text{WR}_1 - \text{WR}_0$ + понятная уверенность $(1 - p) \cdot 100\%$.
 - **Непрерывные метрики (Победы vs Поражения):** U-тест Манна–Уитни (`scipy.stats.mannwhitneyu`) + Rank-Biserial Correlation:
   $$r_{\text{rb}} = \frac{2 U}{n_1 n_2} - 1 \in [-1, 1]$$
 - **Поправка на множественные сравнения (Benjamini–Hochberg FDR):**
   $$q_{(i)} = \min\!\left(1,\ \min_{j \ge i} \frac{m}{j} p_{(j)}\right)$$
-  Статус: $q < 0.05$ → **Статистически значимо (FDR)**; $p < 0.05$ → **Сильный тренд**; $p \ge 0.05$ → **Шум / мало матчей**.
+  Статус: $q < 0.05$ → **Доказано (FDR)**; $p < 0.05$ → **Сильный сигнал**; $p \ge 0.05$ → **Пока шум**.
 
 #### B. Рекомендательная система пиков — RecSys («Draft Simulator 9000»)
 **Файл:** `src/services/draft_recommender.py` → `recommend_picks_for_slot(...)`
@@ -324,13 +328,19 @@ $$\overline{\text{WR}}_{\text{team}} = \frac{\sum_{i=1}^{5} W_i}{\sum_{i=1}^{5} 
   $$X_{\text{centered}} \approx U_k \Sigma_k V_k^T, \qquad \hat{\mathbf{e}}_h = \frac{(U_k \Sigma_k)_h}{\|(U_k \Sigma_k)_h\|_2}, \qquad \text{sim}(a, b) = \hat{\mathbf{e}}_a \cdot \hat{\mathbf{e}}_b$$
 - **Многокритериальное ранжирование** (строго профильные герои с $p_{\text{role}} \ge 10\%$):
   $$\text{RecSys} = 0.32 \cdot S_{\text{pers}} + 0.30 \cdot S_{\text{MatchUp+SVD}} + 0.23 \cdot S_{\text{GapFill}} + 0.15 \cdot S_{\text{Meta}}$$
-  *(при 0 играх у игрока на роли веса автоматически перенормируются: `0.38` MatchUp/SVD + `0.32` GapFill + `0.30` Meta)*.
+
+#### C. ML-предсказание исхода драфта `P(Win)` + SHAP-объяснение («Draft Simulator 9000»)
+**Файл:** `src/services/draft_ml_model.py` → `predict_draft_win_probability(...)`
+- **Модель:** `scikit-learn` `Pipeline(StandardScaler, LogisticRegression(C=0.5))` по 10 признакам драфта (`personal_skill`, `role_fit`, `ally_synergy`, `enemy_matchup`, `meta_diff`, `laning_diff`, `midgame_diff`, `lategame_diff`, `comp_control`, `objectives_rosh`).
+- **Обучение:** гибридная выборка из реальных матчей команды (повышенный вес $w = 3.5$) + 360 калибровочных Immortal-примеров; качество оценивается через 5-fold Stratified Cross-Validation (**ROC-AUC** и **Brier Score**).
+- **Точные аддитивные Linear SHAP-значения:**
+  $$\phi_j^{\text{logit}} = w_j \cdot z_j, \qquad P(\text{Win}) = \sigma\!\left(\beta_0 + \sum_{j=1}^{10} \phi_j^{\text{logit}}\right), \qquad \Delta P_j = \frac{\phi_j^{\text{logit}}}{\eta - \beta_0} \cdot (P(\text{Win}) - P_{\text{base}}) \cdot 100$$
+  Соблюдается точная аддитивность: $P_{\text{base}} + \sum_{j=1}^{10} \Delta P_j = P(\text{Win})$.
 
 ### Дальнейшие идеи для ML
 
 | Текущая эвристика | Возможная DS/ML-замена |
 | :--- | :--- |
-| Ручные веса `0.35 / 0.25 / 0.25 / 0.15` в Draft Simulator 9000 | `LightGBM` / `LogisticRegression` на реальных матчах + **SHAP values** |
 | Порог перелома `2500 NW` за 2 минуты | **Change-Point Detection** (алгоритм PELT / `ruptures`) на временном ряде $\text{NW}(t)$ |
 | Ручные пороги ошибок (`GPM < 0.78×opp`, `Deaths >= 9`) | **Isolation Forest** / Z-score внутри кластера `(hero, role, duration)` |
 | Ручная таблица `HERO_STAGE_CURVES` | Автоматический расчёт кривых из **WR героев по бакетам длительности матча** (`<25м`, `25–35м`, `35–45м`, `45–55м`, `55м+`) |
