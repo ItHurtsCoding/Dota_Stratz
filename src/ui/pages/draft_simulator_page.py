@@ -508,6 +508,24 @@ class DraftSimulatorPage(QWidget):
                 out.append(hid)
         return out
 
+    def _ensure_enemy_combos_populated(self) -> None:
+        if any(cb.count() > 1 for cb in self._enemy_combos):
+            return
+        heroes = list(self._heroes_by_id.values()) or self.db.get_heroes()
+        if not heroes:
+            return
+        self._heroes_by_id = {h.hero_id: h for h in heroes}
+        sorted_heroes = sorted(heroes, key=lambda x: x.label.lower())
+        enemy_role_hints = ("Carry", "Mid", "Offlane", "Soft Sup", "Hard Sup")
+        for idx, cb in enumerate(self._enemy_combos, start=1):
+            cb.blockSignals(True)
+            cb.clear()
+            cb.addItem(f"— {enemy_role_hints[idx - 1]} —", 0)
+            for h in sorted_heroes:
+                cb.addItem(self.icons.hero_icon(h.name), h.label, h.hero_id)
+            cb.setCurrentIndex(0)
+            cb.blockSignals(False)
+
     def _clear_enemies(self) -> None:
         for cb in self._enemy_combos:
             cb.blockSignals(True)
@@ -516,6 +534,7 @@ class DraftSimulatorPage(QWidget):
         self._on_enemy_changed()
 
     def _randomize_enemies(self) -> None:
+        self._ensure_enemy_combos_populated()
         ally_ids = {c.current_hero_id() for c in self._cards.values() if c.current_hero_id() > 0}
         prev_enemies = {
             slot: int(cb.currentData() or 0)
@@ -540,12 +559,10 @@ class DraftSimulatorPage(QWidget):
         self._on_enemy_changed()
 
     def _on_enemy_changed(self) -> None:
-        self.sync_matchups_btn.setEnabled(len(self.selected_hero_ids()) > 0)
-        if self._active_rec_slot > 0 and self.rec_host.isVisible():
-            self._show_recommendations_for_slot(self._active_rec_slot)
+        self._recompute_draft()
 
     def _recommend_auto_slot(self) -> None:
-        # Берём первый пустой слот (если все заняты — слот 1 Carry)
+        # Берём первый пустой слот (если все заняты — слот 1 Carry); внутри панели можно переключить любую роль!
         target = next((s for s in range(1, 6) if self._cards[s].current_hero_id() <= 0), 1)
         self._show_recommendations_for_slot(target)
 
@@ -557,7 +574,12 @@ class DraftSimulatorPage(QWidget):
     def _apply_recommendation(self, slot: int, hero_id: int) -> None:
         if slot in self._cards:
             self._cards[slot].set_hero_id(hero_id)
-        self._hide_recommendations()
+        # Если остались другие пустые слоты — автоматически переходим к следующему пустому слоту!
+        next_empty = next((s for s in range(1, 6) if self._cards[s].current_hero_id() <= 0), 0)
+        if next_empty > 0:
+            self._active_rec_slot = next_empty
+        else:
+            self._hide_recommendations()
         self._recompute_draft()
 
     def _show_recommendations_for_slot(self, slot: int) -> None:
@@ -583,9 +605,7 @@ class DraftSimulatorPage(QWidget):
         self._clear_layout(self.rec_layout)
         hdr = QHBoxLayout()
         hdr.setSpacing(8)
-        t_lbl = QLabel(
-            f"RecSys Рекомендации на {rep.target_role_name} ({rep.player_name}) — Топ-5"
-        )
+        t_lbl = QLabel(f"RecSys Подборщик пиков — {rep.target_role_name} ({rep.player_name})")
         t_lbl.setStyleSheet("color: #d8b4fe; font-size: 13.5px; font-weight: 800;")
         meta_lbl = QLabel(
             f"Empirical Bayes + SVD (rank {rep.svd_rank}, matchUp: {rep.matchup_coverage} гер.)"
@@ -602,6 +622,41 @@ class DraftSimulatorPage(QWidget):
         hdr.addWidget(meta_lbl, 1)
         hdr.addWidget(close_btn)
         self.rec_layout.addLayout(hdr)
+
+        # Переключатель всех 5 позиций прямо внутри панели RecSys (можно выбрать ЛЮБУЮ роль в 1 клик!)
+        tabs_row = QHBoxLayout()
+        tabs_row.setSpacing(6)
+        tab_hint = QLabel("Для кого подобрать:")
+        tab_hint.setObjectName("MutedLabel")
+        tabs_row.addWidget(tab_hint)
+        for sl in range(1, 6):
+            c = self._cards[sl]
+            is_empty = c.current_hero_id() <= 0
+            is_cur = sl == slot
+            short_lbl = f"{c.role_name} · {c.player_name}" + (" (пусто)" if is_empty else "")
+            tb = QPushButton(short_lbl)
+            tb.setCursor(Qt.CursorShape.PointingHandCursor)
+            if is_cur:
+                tb.setStyleSheet(
+                    "QPushButton { background-color: #3b1d6e; color: #f5f3ff; border: 1px solid #a78bfa; "
+                    "border-radius: 5px; padding: 4px 10px; font-size: 11px; font-weight: 800; }"
+                )
+            elif is_empty:
+                tb.setStyleSheet(
+                    "QPushButton { background-color: #162133; color: #cbd5e1; border: 1px dashed #475569; "
+                    "border-radius: 5px; padding: 4px 10px; font-size: 11px; font-weight: 600; }"
+                    "QPushButton:hover { background-color: #223047; color: #f8fafc; }"
+                )
+            else:
+                tb.setStyleSheet(
+                    "QPushButton { background-color: #111824; color: #7c8da5; border: 1px solid #1e293b; "
+                    "border-radius: 5px; padding: 4px 10px; font-size: 11px; font-weight: 600; }"
+                    "QPushButton:hover { background-color: #1b2638; color: #e2e8f0; }"
+                )
+            tb.clicked.connect(lambda _=False, target_sl=sl: self._show_recommendations_for_slot(target_sl))
+            tabs_row.addWidget(tb)
+        tabs_row.addStretch(1)
+        self.rec_layout.addLayout(tabs_row)
 
         if not rep.recommendations:
             empty = QLabel("Нет доступных профильных героев для этой позиции (проверьте загрузку базы героев).")
@@ -802,6 +857,7 @@ class DraftSimulatorPage(QWidget):
                 slots=slot_inputs,
                 game_mode=self._current_game_mode,
                 bracket_basic="DIVINE_IMMORTAL",
+                enemy_hero_ids=self.enemy_hero_ids(),
             )
             rep_by_slot = {r.slot: r for r in ev.pick_reports}
             for s in slot_inputs:
@@ -839,17 +895,28 @@ class DraftSimulatorPage(QWidget):
 
         if len(slot_inputs) < 5 or ev is None:
             self._last_evaluation = None
+            all_sel = self.selected_hero_ids()
+            if all_sel:
+                cached = self.db.get_hero_matchups(all_sel, bracket_basic="DIVINE_IMMORTAL")
+                miss_cnt = sum(1 for h in all_sel if h not in cached)
+                self.sync_matchups_btn.setText(
+                    f"Загрузить синергии ({miss_cnt} гер. · 1 запрос)" if miss_cnt else "Синергии в кэше (OK)"
+                )
             placeholder = QFrame()
             placeholder.setObjectName("Card")
             pl = QVBoxLayout(placeholder)
             pl.setContentsMargins(20, 26, 20, 26)
             pl.setSpacing(6)
-            t1 = QLabel(f"Выбрано героев: {len(slot_inputs)} из 5")
+            en_cnt = len(self.enemy_hero_ids())
+            t1 = QLabel(
+                f"Выбрано героев: {len(slot_inputs)} из 5"
+                + (f"  ·  Врагов: {en_cnt}" if en_cnt else "")
+            )
             t1.setAlignment(Qt.AlignmentFlag.AlignCenter)
             t1.setObjectName("SectionTitle")
             t2 = QLabel(
-                "Выберите по одному герою для каждого игрока выше (или нажмите «Взять из «Команды»»), "
-                "чтобы Draft Simulator 9000 оценил ваш драфт и показал, против кого хорош каждый герой."
+                "Нажмите «Подобрать пик (RecSys)» выше, чтобы добрать лучшие контрпики и синергии "
+                "на любую свободную позицию, или выберите всех 5 героев для полного разбора драфта."
             )
             t2.setAlignment(Qt.AlignmentFlag.AlignCenter)
             t2.setObjectName("MutedLabel")
@@ -1159,8 +1226,8 @@ class DraftSimulatorPage(QWidget):
 
         if ev.missing_matchup_heroes:
             hint = QLabel(
-                f"Для {len(ev.missing_matchup_heroes)} из 5 героев ещё не загружены данные синергий и контрпиков STRATZ. "
-                "Нажмите «Загрузить синергии» вверху (1 запрос) — появятся точные связки и список целей ниже."
+                f"Для {len(ev.missing_matchup_heroes)} выбранных героев ещё не загружены данные синергий и контрпиков STRATZ. "
+                "Нажмите «Загрузить синергии» вверху (1 запрос) — появятся точные связки и противостояние против врагов."
             )
             hint.setWordWrap(True)
             hint.setStyleSheet(
@@ -1173,6 +1240,82 @@ class DraftSimulatorPage(QWidget):
 
         v_row.addLayout(left_col, 10)
         v_row.addLayout(right_col, 13)
+
+        # ==================================================================
+        # Карточка 0.5: Прямое противостояние «Наш драфт vs Пик врага» (сразу под полосой врагов!)
+        # ==================================================================
+        if ev.enemy_comparison is not None:
+            ec = ev.enemy_comparison
+            vs_card = QFrame()
+            vs_card.setObjectName("Card")
+            vs_card.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
+            vl = QVBoxLayout(vs_card)
+            vl.setSizeConstraint(QVBoxLayout.SizeConstraint.SetMinimumSize)
+            vl.setContentsMargins(16, 10, 16, 12)
+            vl.setSpacing(7)
+
+            if ec.verdict_level == "good":
+                efg, ebg, ebd = "#56e37a", "#133624", "#256d46"
+            elif ec.verdict_level == "normal":
+                efg, ebg, ebd = "#f0b429", "#332810", "#7c5e17"
+            else:
+                efg, ebg, ebd = "#ff6b6b", "#3b171b", "#7d2c35"
+
+            vh = QHBoxLayout()
+            vh.setSpacing(10)
+            vt = QLabel("Противостояние драфтов (Мы vs Враги)")
+            vt.setObjectName("SectionTitle")
+            v_pill = QLabel(f"{ec.matchup_score}/100 · {ec.verdict_label}")
+            v_pill.setStyleSheet(
+                f"background-color: {ebg}; color: {efg}; border: 1px solid {ebd}; "
+                "border-radius: 5px; padding: 3px 10px; font-size: 11.5px; font-weight: 800;"
+            )
+            vh.addWidget(vt)
+            vh.addWidget(v_pill)
+            vh.addStretch(1)
+            vl.addLayout(vh)
+
+            vtac = QLabel(ec.tactical_summary)
+            vtac.setWordWrap(True)
+            vtac.setStyleSheet("color: #dbe4f0; font-size: 12px; font-weight: 600;")
+            vl.addWidget(vtac)
+
+            if ec.stage_deltas:
+                sd_row = QHBoxLayout()
+                sd_row.setSpacing(8)
+                for lbl, our_s, en_s, delta in ec.stage_deltas:
+                    d_col = "#56e37a" if delta >= 4 else ("#ff6b6b" if delta <= -4 else "#94a3b8")
+                    d_box = QFrame()
+                    d_box.setObjectName("ItemChip")
+                    dl = QVBoxLayout(d_box)
+                    dl.setContentsMargins(8, 5, 8, 5)
+                    dl.setSpacing(1)
+                    l1 = QLabel(lbl)
+                    l1.setStyleSheet("color: #94a3b8; font-size: 10px; font-weight: 700; border: none;")
+                    l2 = QLabel(f"{our_s} vs {en_s}  ({delta:+d})")
+                    l2.setStyleSheet(f"color: {d_col}; font-size: 11.5px; font-weight: 800; border: none;")
+                    dl.addWidget(l1)
+                    dl.addWidget(l2)
+                    sd_row.addWidget(d_box, 1)
+                vl.addLayout(sd_row)
+
+            if ec.best_matchups or ec.worst_matchups:
+                mu_row = QHBoxLayout()
+                mu_row.setSpacing(14)
+                if ec.best_matchups:
+                    bm = QLabel("Наши лучшие контрпики: " + " · ".join(ec.best_matchups))
+                    bm.setWordWrap(True)
+                    bm.setStyleSheet("color: #56e37a; font-size: 11.5px; font-weight: 600;")
+                    mu_row.addWidget(bm, 1)
+                if ec.worst_matchups:
+                    wm = QLabel("Опасные враги против нас: " + " · ".join(ec.worst_matchups))
+                    wm.setWordWrap(True)
+                    wm.setStyleSheet("color: #ff7b7b; font-size: 11.5px; font-weight: 600;")
+                    mu_row.addWidget(wm, 1)
+                vl.addLayout(mu_row)
+
+            self.result_layout.addWidget(vs_card)
+
         self.result_layout.addWidget(verdict_card)
 
         # ==================================================================

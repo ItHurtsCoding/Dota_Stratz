@@ -129,6 +129,21 @@ class DraftStageStat:
 
 
 @dataclass
+class EnemyDraftComparison:
+    enemy_names: list[str]
+    verdict_label: str              # Перевес в матчапе / Ровный матчап / Тяжёлый матчап
+    verdict_level: str              # good | normal | bad
+    matchup_score: int              # 0..100
+    avg_vs_pct: float | None        # Средний перевес наших героев против врагов (%)
+    covered_pairs: int
+    total_pairs: int
+    best_matchups: list[str] = field(default_factory=list)   # Напр. "Ursa > Axe (+2.9%)"
+    worst_matchups: list[str] = field(default_factory=list)  # Напр. "Puck < Silencer (-3.2%)"
+    stage_deltas: list[tuple[str, int, int, int]] = field(default_factory=list)  # (label, our, enemy, delta)
+    tactical_summary: str = ""
+
+
+@dataclass
 class DraftEvaluation:
     score: int              # 0..100
     verdict_label: str      # ХОРОШИЙ ДРАФТ / НОРМАЛЬНЫЙ ДРАФТ / ПЛОХОЙ ДРАФТ
@@ -152,6 +167,7 @@ class DraftEvaluation:
     pure_draft_label: str = ""         # Хороший / Нормальный / Плохой
     pure_draft_level: str = "normal"   # good | normal | bad
     pure_draft_summary: str = ""       # Краткая выжимка для ненавязчивого уголка
+    enemy_comparison: EnemyDraftComparison | None = None
     pick_reports: list[DraftPickReport] = field(default_factory=list)
     missing_matchup_heroes: list[int] = field(default_factory=list)
 
@@ -161,6 +177,7 @@ def evaluate_team_draft(
     slots: list[DraftSlotInput],
     game_mode: str = "ALL_PICK_RANKED",
     bracket_basic: str = "DIVINE_IMMORTAL",
+    enemy_hero_ids: list[int] | None = None,
 ) -> DraftEvaluation:
     """
     Оценивает выбранный драфт из 5 героев команды:
@@ -174,10 +191,13 @@ def evaluate_team_draft(
     heroes_by_id = {h.hero_id: h for h in db.get_heroes()}
     picked_ids = [s.hero.hero_id for s in slots]
     picked_set = set(picked_ids)
+    clean_enemies = [int(h) for h in (enemy_hero_ids or []) if int(h) > 0 and int(h) in heroes_by_id]
+    clean_enemies = list(dict.fromkeys(clean_enemies))
 
-    # 1. Подгружаем кэшированные синергии/контрпики (with/vs)
-    matchups = db.get_hero_matchups(picked_ids, bracket_basic=bracket_basic)
-    missing_mu = [hid for hid in picked_ids if hid not in matchups]
+    # 1. Подгружаем кэшированные синергии/контрпики (with/vs) для наших и вражеских героев
+    all_mu_ids = list(dict.fromkeys(picked_ids + clean_enemies))
+    matchups = db.get_hero_matchups(all_mu_ids, bracket_basic=bracket_basic)
+    missing_mu = [hid for hid in all_mu_ids if hid not in matchups]
 
     # 2. Подгружаем полную Immortal-мету по ролям (все 127 героев × 5 позиций -> точное распределение ролей!)
     role_meta = db.get_overview_role_meta(game_mode=game_mode, limit_per_role=140)
@@ -645,13 +665,105 @@ def evaluate_team_draft(
     if not meta_notes:
         meta_notes.append("По текущей мете пик нейтральный.")
 
+    # 6.5. Прямое противостояние «Наш драфт vs Пик врага» (если выбраны герои противника)
+    enemy_comparison: EnemyDraftComparison | None = None
+    enemy_score_adj = 0.0
+    if clean_enemies:
+        enemy_names = [heroes_by_id[eid].label for eid in clean_enemies]
+        vs_pairs: list[tuple[str, str, float]] = []
+        total_pairs = len(slots) * len(clean_enemies)
+        for s in slots:
+            h_ally = s.hero
+            mu_a = matchups.get(h_ally.hero_id)
+            for eid in clean_enemies:
+                h_en = heroes_by_id[eid]
+                vals: list[float] = []
+                if mu_a:
+                    rec1 = next((x for x in mu_a.get("vs") or [] if x.get("hero_id") == eid), None)
+                    if rec1 and int(rec1.get("match_count") or 0) >= 40:
+                        vals.append(float(rec1.get("synergy") or 0.0))
+                mu_e = matchups.get(eid)
+                if mu_e:
+                    rec2 = next((x for x in mu_e.get("vs") or [] if x.get("hero_id") == h_ally.hero_id), None)
+                    if rec2 and int(rec2.get("match_count") or 0) >= 40:
+                        vals.append(-float(rec2.get("synergy") or 0.0))
+                if vals:
+                    vs_pairs.append((h_ally.label, h_en.label, round(sum(vals) / len(vals), 2)))
+
+        avg_vs = (sum(x[2] for x in vs_pairs) / len(vs_pairs)) if vs_pairs else None
+        best_mu = [
+            f"{a} > {e} ({v:+.1f}%)"
+            for a, e, v in sorted([x for x in vs_pairs if x[2] >= 1.2], key=lambda x: x[2], reverse=True)[:3]
+        ]
+        worst_mu = [
+            f"{a} < {e} ({v:+.1f}%)"
+            for a, e, v in sorted([x for x in vs_pairs if x[2] <= -1.6], key=lambda x: x[2])[:3]
+        ]
+
+        # Сравнение 5 стадий игры: Наша команда vs Враги (по слотам 1..len)
+        stage_deltas: list[tuple[str, int, int, int]] = []
+        if stage_stats:
+            for idx, st in enumerate(stage_stats):
+                sw = STAGE_SLOT_WEIGHTS[idx]
+                ew_sum = 0.0
+                ew_tot = 0.0
+                for e_idx, eid in enumerate(clean_enemies, start=1):
+                    w = sw.get(e_idx, 0.20)
+                    ew_sum += get_hero_stage_curve(eid)[idx] * w
+                    ew_tot += w
+                en_st = max(15, min(98, int(round(ew_sum / max(0.01, ew_tot)))))
+                stage_deltas.append((st.label, st.score, en_st, st.score - en_st))
+
+        stronger_st = [f"{lbl} ({d:+d})" for lbl, _o, _e, d in stage_deltas if d >= 5]
+        weaker_st = [f"{lbl} ({d:+d})" for lbl, _o, _e, d in stage_deltas if d <= -5]
+        avg_stage_delta = (sum(d for _, _, _, d in stage_deltas) / len(stage_deltas)) if stage_deltas else 0.0
+
+        # Итоговый балл матчапа (учитывает и прямые STRATZ vs, и сравнение стадий)
+        if avg_vs is not None:
+            mu_sc = max(15, min(95, int(round(56.0 + avg_vs * 13.0 + avg_stage_delta * 0.45))))
+            enemy_score_adj = max(-6.0, min(6.0, avg_vs * 3.0))
+        else:
+            mu_sc = max(20, min(90, int(round(55.0 + avg_stage_delta * 1.1))))
+
+        if mu_sc >= 64:
+            e_verdict, e_level = "Перевес против врагов", "good"
+        elif mu_sc >= 48:
+            e_verdict, e_level = "Ровный матчап", "normal"
+        else:
+            e_verdict, e_level = "Тяжёлый матчап", "bad"
+
+        tac_parts: list[str] = []
+        if avg_vs is not None:
+            tac_parts.append(f"Перевес по STRATZ vs: {avg_vs:+.2f}% ({len(vs_pairs)}/{total_pairs} пар)")
+        else:
+            tac_parts.append("Нажмите «Загрузить синергии» для точных % контрпиков STRATZ")
+        if stronger_st:
+            tac_parts.append("Мы сильнее: " + ", ".join(stronger_st[:2]))
+        if weaker_st:
+            tac_parts.append("Враги сильнее: " + ", ".join(weaker_st[:2]))
+        tactical_summary = " · ".join(tac_parts) + "."
+
+        enemy_comparison = EnemyDraftComparison(
+            enemy_names=enemy_names,
+            verdict_label=e_verdict,
+            verdict_level=e_level,
+            matchup_score=mu_sc,
+            avg_vs_pct=round(avg_vs, 2) if avg_vs is not None else None,
+            covered_pairs=len(vs_pairs),
+            total_pairs=total_pairs,
+            best_matchups=best_mu,
+            worst_matchups=worst_mu,
+            stage_deltas=stage_deltas,
+            tactical_summary=tactical_summary,
+        )
+
     # 7. Итоговый взвешенный балл:
     # 35% личный опыт + 25% соответствие позициям + 25% синергия/баланс (= 85% наши герои!) + 15% мета
     # Если ХОТЯ БЫ ОДИН герой не на своей позиции (<10% игр на роли), накладывается сильный прямой штраф!
     if terrible_role_count >= 1:
         role_fit_score = max(10, role_fit_score - (14 * terrible_role_count + 6 * extreme_offrole_count))
 
-    base_score = players_score * 0.35 + role_fit_score * 0.25 + synergy_score * 0.25 + meta_score * 0.15
+    base_score = players_score * 0.35 + role_fit_score * 0.25 + synergy_score * 0.25 + meta_score * 0.15 + enemy_score_adj
     offrole_penalty = terrible_role_count * 10.0 + extreme_offrole_count * 5.0
     total_score = int(round(base_score - offrole_penalty))
 
@@ -667,7 +779,7 @@ def evaluate_team_draft(
     total_score = max(5, min(100, total_score))
 
     # 7.5. Оценка «чистого» драфта БЕЗ учёта личного опыта игроков (перенормированные веса: 38.5% роли + 38.5% синергия + 23% мета)
-    pure_base = (role_fit_score * 0.25 + synergy_score * 0.25 + meta_score * 0.15) / 0.65
+    pure_base = (role_fit_score * 0.25 + synergy_score * 0.25 + meta_score * 0.15) / 0.65 + enemy_score_adj
     pure_score = int(round(pure_base - offrole_penalty))
     if terrible_role_count >= 2:
         pure_score = min(pure_score, 36)
@@ -744,6 +856,7 @@ def evaluate_team_draft(
         pure_draft_label=pure_label,
         pure_draft_level=pure_level,
         pure_draft_summary=pure_summary,
+        enemy_comparison=enemy_comparison,
         pick_reports=pick_reports,
         missing_matchup_heroes=missing_mu,
     )
@@ -774,6 +887,8 @@ def generate_random_draft(
     all_hero_ids = {h.hero_id for h in all_heroes}
 
     role_meta = db.get_overview_role_meta(game_mode=game_mode, limit_per_role=200)
+    if not any(role_meta.values()) and game_mode != "ALL_PICK_RANKED":
+        role_meta = db.get_overview_role_meta(game_mode="ALL_PICK_RANKED", limit_per_role=200)
     hero_pos_entry: dict[tuple[int, str], object] = {}
     hero_total_matches: dict[int, int] = {}
     for pos_id, entries in role_meta.items():
