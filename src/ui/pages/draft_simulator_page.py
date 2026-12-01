@@ -240,7 +240,7 @@ class DraftSlotCard(QFrame):
         hpath = self.icons.assets.get_hero_icon_path(hero.name)
         pm = QPixmap(str(hpath)) if hpath else QPixmap()
         self.portrait_lbl.setText("")
-        border_col = "#ff5252" if role_fit_status == "terrible" else ("#f0b429" if role_fit_status == "flex" else "#2b3b50")
+        border_col = "#ff5252" if role_fit_status == "terrible" else "#2b3b50"
         self.portrait_lbl.setStyleSheet(f"border: 1.5px solid {border_col}; border-radius: 6px; background: #10161f;")
         self.portrait_lbl.setPixmap(_rounded_pixmap(pm, 150, 62, radius=5))
         lines = [x for x in (personal_html, meta_html) if x]
@@ -249,19 +249,11 @@ class DraftSlotCard(QFrame):
         if role_fit_status == "terrible":
             sh_txt = f" ({role_share_pct:.1f}%)" if role_share_pct is not None else ""
             hint = f" → {main_role_name}" if main_role_name else ""
-            self.role_warn_lbl.setText(f"Ужасно на поз.{self.slot}{sh_txt}{hint}")
+            prefix = "Ужасно" if (role_share_pct is None or role_share_pct < 3.0) else "Плохо"
+            self.role_warn_lbl.setText(f"{prefix} на поз.{self.slot}{sh_txt}{hint}")
             self.role_warn_lbl.setStyleSheet(
                 "background-color: #3b1419; color: #ff6b6b; border: 1px solid #8a2c37; "
                 "border-radius: 4px; padding: 2px 6px; font-size: 10.5px; font-weight: 700;"
-            )
-            self.role_warn_lbl.setVisible(True)
-        elif role_fit_status == "flex":
-            sh_txt = f" ({role_share_pct:.1f}%)" if role_share_pct is not None else ""
-            hint = f" → {main_role_name}" if main_role_name else ""
-            self.role_warn_lbl.setText(f"Флекс-пик{sh_txt}{hint}")
-            self.role_warn_lbl.setStyleSheet(
-                "background-color: #2b220e; color: #f0b429; border: 1px solid #6b531b; "
-                "border-radius: 4px; padding: 2px 6px; font-size: 10px; font-weight: 600;"
             )
             self.role_warn_lbl.setVisible(True)
         else:
@@ -478,17 +470,17 @@ class DraftSimulatorPage(QWidget):
                 r = rep_by_slot.get(s.slot)
                 if r and r.personal_wr is not None and r.personal_matches > 0:
                     if r.personal_tier == "good":
-                        p_col, p_tag = "#56e37a", "150+"
+                        p_col = "#56e37a"
                     elif r.personal_tier == "normal":
-                        p_col, p_tag = "#f0b429", "норм"
+                        p_col = "#f0b429"
                     else:
-                        p_col, p_tag = "#ff7b7b", "&lt;50"
+                        p_col = "#ff7b7b"
                     p_html = (
                         f"<span style='color:{p_col}; font-weight:700;'>"
-                        f"Пул ({p_tag}): {r.personal_wr:.0f}% · {r.personal_matches} игр</span>"
+                        f"{r.personal_wr:.0f}% · {r.personal_matches} игр</span>"
                     )
                 else:
-                    p_html = "<span style='color:#ff6b6b; font-weight:700;'>Пул (&lt;50): 0 игр</span>"
+                    p_html = "<span style='color:#ff6b6b; font-weight:700;'>0 игр</span>"
                 m_html = (
                     f"<span style='color:#8798b0;'>Мета: {r.meta_wr:.1f}%"
                     + (f" · Тир {r.meta_tier}" if r.meta_tier else "")
@@ -576,9 +568,9 @@ class DraftSimulatorPage(QWidget):
         sum_lbl.setStyleSheet("color: #dbe4f0; font-size: 12.5px; line-height: 1.4;")
         left_col.addWidget(sum_lbl)
 
-        # 4 шкалы факторов (личный пул жёстко + соответствие позициям + синергия + мета)
+        # 4 шкалы факторов (личный опыт + соответствие позициям + синергия + мета)
         for bar_title, bar_val, bar_col in (
-            ("Личный пул (<50 / 50–150 / 150+ · вес 35%)", ev.players_score, "#56e37a"),
+            ("Личный опыт игроков (вес 35%)", ev.players_score, "#56e37a"),
             ("Соответствие позициям 1–5 (вес 25%)", ev.role_fit_score, "#fb7185"),
             ("Синергия и баланс 5 героев (вес 25%)", ev.synergy_score, "#58c4dc"),
             ("Сила в текущей мете (второстеп. · вес 15%)", ev.meta_score, "#c084fc"),

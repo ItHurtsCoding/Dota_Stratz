@@ -91,7 +91,7 @@ class DraftPickReport:
     personal_wr: float | None
     personal_imp: float | None
     personal_tier: str = "bad"        # good (150+) | normal (50..150) | bad (<50)
-    role_fit_status: str = "good"     # good (>=10%) | flex (3..10%) | terrible (<3%) | unknown
+    role_fit_status: str = "good"     # good (>=10%) | terrible (<10%) | unknown
     role_share_pct: float | None = None
     main_role_name: str = ""
     meta_wr: float | None = None
@@ -171,10 +171,10 @@ def evaluate_team_draft(
     weak_pool_risks: list[str] = []  # <50 игр
     low_wr_risks: list[str] = []     # 50+ игр, но низкий WR
     terrible_role_msgs: list[str] = []
-    flex_role_msgs: list[str] = []
     strong_meta_heroes: list[str] = []
     weak_meta_heroes: list[str] = []
     terrible_role_count = 0
+    extreme_offrole_count = 0        # <3% (например Dark Seer Pos 5)
 
     for s in slots:
         hid = s.hero.hero_id
@@ -223,7 +223,7 @@ def evaluate_team_draft(
                 weak_pool_risks.append(f"{s.player_name} на {s.hero.label} (мало опыта: {p_matches} игр из 50+)")
         personal_points.append(pts)
 
-        # --- B. Соответствие героя выбранной позиции (Pos 1..5) ---
+        # --- B. Жёсткая проверка соответствия героя выбранной позиции (без «флекса»: <10% = не на своей роли!) ---
         pos_dist = hero_pos_counts.get(hid) or {}
         tot_hero_games = sum(pos_dist.values())
         role_fit_status = "unknown"
@@ -238,20 +238,19 @@ def evaluate_team_draft(
             main_role_short = POS_SHORT_RU.get(best_pos_id, best_pos_id)
             main_role_full = POS_RU_LABEL.get(best_pos_id, best_pos_id)
 
-            if role_share_pct < 3.0:
+            if role_share_pct < 10.0:
                 role_fit_status = "terrible"
                 terrible_role_count += 1
-                role_fit_points.append(6.0)
+                if role_share_pct < 3.0:
+                    extreme_offrole_count += 1
+                    role_fit_points.append(4.0)
+                    severity_word = "Ужасный выбор на позицию"
+                else:
+                    role_fit_points.append(12.0)
+                    severity_word = "Плохой выбор на позицию"
                 terrible_role_msgs.append(
-                    f"Ужасный выбор на позицию: {s.hero.label} на {pos_ru} — всего {role_share_pct:.1f}% игр "
+                    f"{severity_word}: {s.hero.label} на {pos_ru} — всего {role_share_pct:.1f}% игр "
                     f"на этой роли (основная роль героя: {main_role_full}, {best_pos_pct:.0f}% игр)."
-                )
-            elif role_share_pct < 10.0:
-                role_fit_status = "flex"
-                role_fit_points.append(54.0)
-                flex_role_msgs.append(
-                    f"Нестандартный пик на позицию: {s.hero.label} на {pos_ru} ({role_share_pct:.1f}% игр; "
-                    f"чаще берут на {main_role_short})."
                 )
             else:
                 role_fit_status = "good"
@@ -265,7 +264,8 @@ def evaluate_team_draft(
             if pos_id not in allowed:
                 role_fit_status = "terrible"
                 terrible_role_count += 1
-                role_fit_points.append(8.0)
+                extreme_offrole_count += 1
+                role_fit_points.append(6.0)
                 terrible_role_msgs.append(
                     f"Ужасный выбор на позицию: {s.hero.label} не подходит на {pos_ru} "
                     f"(основная роль героя: {POS_RU_LABEL.get(first_pos, main_role_short)})."
@@ -431,7 +431,7 @@ def evaluate_team_draft(
 
     # 6. Формируем человекочитаемые плюсы/минусы (приоритет: Позиции -> Личный пул -> Синергия -> Мета)
     if signature_hits:
-        pros.insert(0, "Сильный личный пул (150+ игр): " + "; ".join(signature_hits[:3]) + ".")
+        pros.insert(0, "Высокий опыт на героях: " + "; ".join(signature_hits[:3]) + ".")
     if role_fit_score >= 82 and terrible_role_count == 0:
         pros.append("Все 5 героев стоят на своих профильных позициях — нет просадок по ролям.")
 
@@ -449,10 +449,9 @@ def evaluate_team_draft(
     top_risks: list[str] = []
     top_risks.extend(terrible_role_msgs)
     if weak_pool_risks:
-        top_risks.append("Слабый личный пул (<50 игр): " + "; ".join(weak_pool_risks[:3]) + ".")
+        top_risks.append("Недостаточно опыта на героях: " + "; ".join(weak_pool_risks[:3]) + ".")
     if low_wr_risks:
         top_risks.append("Низкий личный WR на опытном герое: " + "; ".join(low_wr_risks[:2]) + ".")
-    top_risks.extend(flex_role_msgs[:2])
     cons = top_risks + cons
 
     if strong_meta_heroes:
@@ -463,15 +462,22 @@ def evaluate_team_draft(
         meta_notes.append("По текущей мете пик нейтральный.")
 
     # 7. Итоговый взвешенный балл:
-    # 35% личный пул + 25% соответствие позициям + 25% синергия/баланс (= 85% наши герои!) + 15% мета
-    total_score = int(
-        round(players_score * 0.35 + role_fit_score * 0.25 + synergy_score * 0.25 + meta_score * 0.15)
-    )
+    # 35% личный опыт + 25% соответствие позициям + 25% синергия/баланс (= 85% наши герои!) + 15% мета
+    # Если ХОТЯ БЫ ОДИН герой не на своей позиции (<10% игр на роли), накладывается сильный прямой штраф!
+    if terrible_role_count >= 1:
+        role_fit_score = max(10, role_fit_score - (14 * terrible_role_count + 6 * extreme_offrole_count))
+
+    base_score = players_score * 0.35 + role_fit_score * 0.25 + synergy_score * 0.25 + meta_score * 0.15
+    offrole_penalty = terrible_role_count * 10.0 + extreme_offrole_count * 5.0
+    total_score = int(round(base_score - offrole_penalty))
+
     # Жёсткие потолки за пик не на свою позицию или дубликаты
     if terrible_role_count >= 2:
         total_score = min(total_score, 36)
     elif terrible_role_count == 1:
-        total_score = min(total_score, 49 if players_score < 58 else 56)
+        # Даже при отличных 4 слотах один герой не на своей роли тянет драфт вниз (до ~55 максимум, а при <3% ещё ниже)
+        cap = 50 if extreme_offrole_count >= 1 else 57
+        total_score = min(total_score, cap)
     if len(picked_set) < len(picked_ids):
         total_score = min(total_score, 32)
     total_score = max(5, min(100, total_score))
