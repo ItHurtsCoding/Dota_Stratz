@@ -620,7 +620,7 @@ class TeamPage(QWidget):
         self.clear_pick_btn.setObjectName("GhostButton")
         self.clear_pick_btn.clicked.connect(self._clear_selected_hero)
 
-        hint_lbl = QLabel("Клик по строке — DS-анализ связок · 2× клик — выбрать в пик")
+        hint_lbl = QLabel("Клик по строке — разбор связок · 2× клик — выбрать в пик")
         hint_lbl.setObjectName("MutedLabel")
 
         p_lay.addWidget(self.picker_lbl)
@@ -680,7 +680,7 @@ class TeamPage(QWidget):
         # User-Friendly таблица пула героев (5 понятных колонок без перегруза цифрами)
         self.heroes_table = QTableWidget(0, 5)
         self.heroes_table.setHorizontalHeaderLabels(
-            ["Герой", "Опыт", "Личный WR", "Связка с командой (DS)", "Вердикт"]
+            ["Герой", "Опыт", "Личный WR", "Связка с командой", "Вердикт"]
         )
         self.heroes_table.setIconSize(HERO_ICON_SIZE)
         self.heroes_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
@@ -995,9 +995,9 @@ class TeamPage(QWidget):
         picks = [p for p in slot_map.values() if p.selected_hero_id > 0]
         parts = [f"Состав: {len(slot_map)}/5", f"Выбрано пиков: {len(picks)}/5"]
         if picks:
-            parts.append("Связки и DS-вердикт учитывают выбранных героев команды и историю ваших матчей")
+            parts.append("Связки и оценка учитывают выбранных героев команды и историю ваших матчей")
         else:
-            parts.append("Выберите героев тиммейтам — DS сразу оценит командные связки")
+            parts.append("Выберите героев тиммейтам — сразу оценим командные связки")
         self.draft_summary_lbl.setText("  ·  ".join(parts))
 
         if selected_summary is not None:

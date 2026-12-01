@@ -467,10 +467,10 @@ class DraftSimulatorPage(QWidget):
         )
         self.random_btn.clicked.connect(self._randomize_draft)
 
-        self.recommend_btn = QPushButton("Подобрать пик (RecSys)")
+        self.recommend_btn = QPushButton("Подобрать пик")
         self.recommend_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.recommend_btn.setToolTip(
-            "Подобрать Топ-5 героев в пустой слот (Bayes + SVD + синергии + контрпики врагам)"
+            "Подобрать Топ-5 героев в пустой слот с учётом пула игрока, синергий и контрпиков врагам"
         )
         self.recommend_btn.setStyleSheet(
             "QPushButton { background-color: #24183d; color: #d8b4fe; border: 1px solid #8b5cf6; "
@@ -1465,19 +1465,18 @@ class DraftSimulatorPage(QWidget):
 
             mh = QHBoxLayout()
             mh.setSpacing(10)
-            mt = QLabel("ML Прогноз победы P(Win) + SHAP-объяснение")
+            mt = QLabel("Прогноз победы P(Win) и вклад факторов")
             mt.setObjectName("SectionTitle")
 
             prob_pill = QLabel(f"P(Win): {ml_pred.win_prob_pct:.1f}%  ·  {ml_pred.verdict_label}")
             prob_pill.setStyleSheet(
                 f"background-color: {mbg}; color: {mfg}; border: 1px solid {mbd}; "
-                "border-radius: 6px; padding: 3px 10px; font-family: 'Exo 2', sans-serif; "
+                "border-radius: 6px; padding: 3px 10px; font-family: 'Onest', sans-serif; "
                 "font-size: 12.5px; font-weight: 800;"
             )
             m_meta = QLabel(
-                f"LogisticRegression (5-fold CV) · ROC-AUC {ml_pred.cv_roc_auc:.2f} · "
-                f"Brier {ml_pred.cv_brier:.2f} · {ml_pred.real_matches_used} матчей команды + "
-                f"{ml_pred.total_train_rows - ml_pred.real_matches_used} Immortal"
+                f"Обучено на {ml_pred.real_matches_used} матчах команды + "
+                f"{ml_pred.total_train_rows - ml_pred.real_matches_used} Immortal · точность AUC {ml_pred.cv_roc_auc:.2f}"
             )
             m_meta.setObjectName("MutedLabel")
             mh.addWidget(mt)

@@ -14,7 +14,7 @@ FONT_PRESETS: tuple[tuple[str, str, str, str], ...] = (
     ("onest", "Onest (мягкая кириллица · по умолч.)", "Onest", "Onest"),
     ("inter", "Inter (эталон дашбордов)", "Inter", "Inter"),
     ("golos", "Golos Text (чёткий русский)", "Golos Text", "Golos Text"),
-    ("ibm_plex", "IBM Plex Sans (Data Science)", "IBM Plex Sans", "IBM Plex Sans"),
+    ("ibm_plex", "IBM Plex Sans (строгий / аналитический)", "IBM Plex Sans", "IBM Plex Sans"),
     ("rubik", "Rubik (игровой UI)", "Rubik", "Rubik"),
     ("manrope_exo", "Manrope + Exo 2 (киберспорт)", "Manrope", "Exo 2"),
 )

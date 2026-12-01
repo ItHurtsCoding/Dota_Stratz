@@ -707,7 +707,7 @@ def test_match_analyzer_v2_throw_and_comeback() -> None:
     assert "Throw" in rep.verdict_tag or "HG" in rep.verdict_tag
     assert len(rep.stages) == 4
     assert any(m.category == "Throw" for m in rep.mistakes)
-    assert any(m.category == "Фарм" for m in rep.mistakes)
+    assert any("Фарм" in m.category for m in rep.mistakes)
 
     # Камбэк с -7k в мидгейме
     cb_match = TeamMatch(
@@ -1216,3 +1216,63 @@ def test_team_hero_ds_and_font_presets(tmp_path: Path) -> None:
         assert resolve_font_preset(key) == (ui_fam, disp_fam)
         qss = build_stylesheet("dark", 1.0, key)
         assert f'"{ui_fam}"' in qss
+
+
+def test_role_calibrated_player_error_tier_list() -> None:
+    """Проверяет позиционные нормы: саппорта не штрафуют за нетворс и нормальные смерти, а Carry — за низкий KP%."""
+    from src.models.domain import TeamMatch, TeamMatchPlayer
+    from src.services.match_analyzer import compute_team_error_analytics
+
+    def _p(
+        mid: int, sid: int, name: str, pos: str, is_rad: bool, is_stack: bool,
+        gpm: int, lh: int, k: int, d: int, a: int, imp: int, td: int, items: list[int],
+    ) -> TeamMatchPlayer:
+        return TeamMatchPlayer(
+            match_id=mid, steam_account_id=sid, alias_name=name, persona_name=name,
+            hero_id=1, hero_name="Hero", hero_internal_name="npc_dota_hero_axe",
+            is_radiant=is_rad, is_victory=True, position=pos, lane="SAFE_LANE",
+            imp=imp, award="", kills=k, deaths=d, assists=a, last_hits=lh, denies=5,
+            networth=gpm * 35, gpm=gpm, xpm=gpm + 80, hero_damage=18000, tower_damage=td,
+            item_ids=items, is_our_stack=is_stack,
+        )
+
+    matches: list[TeamMatch] = []
+    for i in range(6):
+        mid = 7000 + i
+        # Carry с низким KP (30%, что норма для Carry!) и слабым GPM (410 vs вражеский 650)
+        carry = _p(mid, 101, "CarryP", "POSITION_1", True, True, gpm=410, lh=180, k=4, d=3, a=5, imp=-2, td=3500, items=[116])
+        # Hard Support с низким GPM (290), 9 смертями за 36м, но отличным KP (70%) и IMP (+5) + Glimmer (254)
+        sup5 = _p(mid, 105, "Sup5P", "POSITION_5", True, True, gpm=290, lh=35, k=2, d=9, a=19, imp=5, td=120, items=[254])
+        ally_filler = _p(mid, 202, "Ally", "POSITION_2", True, False, gpm=550, lh=220, k=24, d=4, a=6, imp=8, td=3000, items=[116])
+        en_carry = _p(mid, 301, "EnCarry", "POSITION_1", False, False, gpm=650, lh=300, k=8, d=4, a=5, imp=4, td=4000, items=[116])
+        en_sup5 = _p(mid, 305, "EnSup5", "POSITION_5", False, False, gpm=310, lh=40, k=1, d=10, a=10, imp=0, td=100, items=[254])
+        matches.append(
+            TeamMatch(
+                match_id=mid, start_timestamp=1700000000 + i * 3600, duration_seconds=36 * 60,
+                game_mode="ALL_PICK_RANKED", actual_rank=70, team_is_radiant=True,
+                is_victory=(i < 3), is_parsed=True, draft_wr_pct=50.0,
+                top_lane="TIE", mid_lane="TIE", bot_lane="WIN",
+                nw_lead_10m=500, nw_lead_end=1000, xp_lead_end=1000, avg_imp=1.5,
+                verdict_tag="", verdict_reason="",
+                players=[carry, sup5],
+                all_players=[carry, sup5, ally_filler, en_carry, en_sup5],
+            )
+        )
+
+    an = compute_team_error_analytics(matches)
+    by_name = {p.player_name: p for p in an.player_profiles}
+
+    # Саппорт Pos 5 НЕ должен получать штрафы за Фарм/Нетворс, Урон по вышкам или нормальные смерти саппорта!
+    sup_cats = {t.category for t in by_name["Sup5P"].error_tier_list}
+    assert "Фарм / Нетворс" not in sup_cats
+    assert "Урон по вышкам" not in sup_cats
+    assert "Смерти" not in sup_cats
+    assert by_name["Sup5P"].top_mistake == "Стабильная игра"
+
+    # Carry НЕ должен штрафоваться за KP 30%, но ДОЛЖЕН получить Фарм / Нетворс в тир-листе с объяснением!
+    carry_cats = {t.category for t in by_name["CarryP"].error_tier_list}
+    assert "Участие в драках (KP)" not in carry_cats
+    assert "Фарм / Нетворс" in carry_cats
+    farm_item = next(t for t in by_name["CarryP"].error_tier_list if t.category == "Фарм / Нетворс")
+    assert farm_item.tier == "S"
+    assert "GPM" in farm_item.evidence_text

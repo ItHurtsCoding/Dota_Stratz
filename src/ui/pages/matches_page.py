@@ -26,7 +26,7 @@ from PySide6.QtWidgets import (
 from src.config import GAME_MODES, GAME_MODES_BY_CODE, format_relative_time, format_season_rank
 from src.database.db import DatabaseManager
 from src.models.domain import TeamMatch, TeamMatchPlayer
-from src.services.match_analyzer import analyze_match_detailed, compute_team_error_analytics
+from src.services.match_analyzer import PlayerErrorProfile, analyze_match_detailed, compute_team_error_analytics
 from src.services.stats_hypothesis import run_team_hypothesis_tests
 from src.ui.icon_cache import IconCache
 from src.ui.match_widgets import (
@@ -980,45 +980,77 @@ class MatchesPage(QWidget):
                 ll.addLayout(dr)
         ll.addStretch(1)
 
-        # Таблица личных профилей ошибок игроков
+        # Таблица личных профилей ошибок игроков (с учётом позиций)
         prof_card = QFrame()
         prof_card.setObjectName("Card")
         pl = QVBoxLayout(prof_card)
         pl.setContentsMargins(14, 12, 14, 12)
         pl.setSpacing(8)
+        pt_row = QHBoxLayout()
         pt = QLabel("Точки роста каждого игрока команды")
         pt.setObjectName("SectionTitle")
-        pl.addWidget(pt)
+        pt_hint = QLabel("Клик по игроку → тир-лист ошибок и ориентиры роли")
+        pt_hint.setObjectName("MutedLabel")
+        pt_row.addWidget(pt)
+        pt_row.addStretch(1)
+        pt_row.addWidget(pt_hint)
+        pl.addLayout(pt_row)
 
         ptable = QTableWidget(len(an.player_profiles), 8)
-        ptable.setHorizontalHeaderLabels(["Игрок", "Игры", "WR %", "IMP", "Смерти", "KP %", "Вышки", "Частая ошибка"])
+        ptable.setHorizontalHeaderLabels(["Игрок", "Роль", "Игры", "WR %", "IMP", "Смерти", "KP %", "Главная точка роста"])
         ptable.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         ptable.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        ptable.setSelectionMode(QTableWidget.SelectionMode.SingleSelection)
+        ptable.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         ptable.setAlternatingRowColors(True)
         ptable.verticalHeader().setVisible(False)
         ptable.verticalHeader().setDefaultSectionSize(34)
         ph = ptable.horizontalHeader()
-        ph.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
-        for col_i in range(1, 7):
+        ph.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        ph.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+        for col_i in range(2, 7):
             ph.setSectionResizeMode(col_i, QHeaderView.ResizeMode.ResizeToContents)
         ph.setSectionResizeMode(7, QHeaderView.ResizeMode.Stretch)
 
         for r_i, prof in enumerate(an.player_profiles):
-            ptable.setItem(r_i, 0, QTableWidgetItem(prof.player_name))
-            ptable.setItem(r_i, 1, QTableWidgetItem(str(prof.matches)))
+            nm_it = QTableWidgetItem(prof.player_name)
+            nm_it.setData(Qt.ItemDataRole.UserRole, prof.steam_account_id)
+            nm_it.setToolTip(prof.summary_reason)
+            ptable.setItem(r_i, 0, nm_it)
+
+            role_it = QTableWidgetItem(prof.main_role_label)
+            role_it.setForeground(QColor("#7dd3fc"))
+            role_it.setToolTip(prof.summary_reason)
+            ptable.setItem(r_i, 1, role_it)
+
+            ptable.setItem(r_i, 2, QTableWidgetItem(str(prof.matches)))
             wr_it = QTableWidgetItem(f"{prof.win_rate:.0f}%")
             wr_it.setForeground(QColor("#56e37a" if prof.win_rate >= 52 else ("#ff7b7b" if prof.win_rate < 46 else "#f0b429")))
-            ptable.setItem(r_i, 2, wr_it)
+            ptable.setItem(r_i, 3, wr_it)
+
             imp_it = QTableWidgetItem(f"{prof.avg_imp:+.1f}")
             imp_it.setForeground(QColor("#56e37a" if prof.avg_imp >= 0 else "#ff7b7b"))
-            ptable.setItem(r_i, 3, imp_it)
+            ptable.setItem(r_i, 4, imp_it)
+
+            # Подсветка смертей зависит от позиции игрока (для саппортов порог выше!)
+            is_sup = prof.main_position in ("POSITION_4", "POSITION_5")
+            d_bad = 11.0 if is_sup else 7.5
             d_it = QTableWidgetItem(f"{prof.avg_deaths:.1f}")
-            d_it.setForeground(QColor("#ff7b7b" if prof.avg_deaths >= 8.0 else "#cbd5e1"))
-            ptable.setItem(r_i, 4, d_it)
-            ptable.setItem(r_i, 5, QTableWidgetItem(f"{prof.avg_kp_pct:.0f}%"))
-            ptable.setItem(r_i, 6, QTableWidgetItem(f"{prof.avg_tower_dmg:,}".replace(",", " ")))
+            d_it.setForeground(QColor("#ff7b7b" if prof.avg_deaths >= d_bad else "#cbd5e1"))
+            d_it.setToolTip(f"{prof.avg_deaths_per_min:.2f} см/мин (роль: {prof.main_role_label})")
+            ptable.setItem(r_i, 5, d_it)
+
+            kp_it = QTableWidgetItem(f"{prof.avg_kp_pct:.0f}%")
+            ptable.setItem(r_i, 6, kp_it)
+
             mk_it = QTableWidgetItem(prof.top_mistake)
-            mk_it.setForeground(QColor("#f0b429" if prof.top_mistake != "Стабильная игра" else "#56e37a"))
+            mk_it.setToolTip(prof.summary_reason)
+            if prof.top_mistake == "Стабильная игра":
+                mk_it.setForeground(QColor("#56e37a"))
+            elif prof.top_mistake.startswith("[S]"):
+                mk_it.setForeground(QColor("#ff7b7b"))
+            else:
+                mk_it.setForeground(QColor("#f0b429"))
             ptable.setItem(r_i, 7, mk_it)
 
         ptable.setMinimumHeight(210)
@@ -1028,7 +1060,30 @@ class MatchesPage(QWidget):
         mid.addWidget(prof_card, 15)
         w_lay.addLayout(mid)
 
-        # 3. Data Science блок: Линии (Easy / Mid / Hard с учётом Radiant/Dire) + User-Friendly Проверка гипотез
+        # 2.5. Интерактивная карточка: Подробный разбор выбранного игрока (ориентиры роли + тир-лист ошибок S/A/B/C)
+        self._analytics_profiles_by_sid: dict[int, PlayerErrorProfile] = {
+            p.steam_account_id: p for p in an.player_profiles
+        }
+        self._player_detail_card = QFrame()
+        self._player_detail_card.setObjectName("Card")
+        self._player_detail_layout = QVBoxLayout(self._player_detail_card)
+        self._player_detail_layout.setContentsMargins(14, 12, 14, 14)
+        self._player_detail_layout.setSpacing(10)
+
+        def _on_analytics_player_clicked(row_idx: int, _col_idx: int) -> None:
+            it0 = ptable.item(row_idx, 0)
+            if it0 is not None:
+                sid_val = int(it0.data(Qt.ItemDataRole.UserRole) or 0)
+                if sid_val in self._analytics_profiles_by_sid:
+                    self._render_player_growth_detail(self._analytics_profiles_by_sid[sid_val])
+
+        ptable.cellClicked.connect(_on_analytics_player_clicked)
+        if an.player_profiles:
+            ptable.selectRow(0)
+            self._render_player_growth_detail(an.player_profiles[0])
+            w_lay.addWidget(self._player_detail_card)
+
+        # 3. Блок: Линии (Easy / Mid / Hard с учётом Radiant/Dire) + Проверка факторов побед/поражений
         hyp = run_team_hypothesis_tests(matches)
 
         if hyp.lane_summary:
@@ -1096,9 +1151,9 @@ class MatchesPage(QWidget):
         hl.setSpacing(10)
 
         h_hdr = QHBoxLayout()
-        h_title = QLabel("Что реально влияет на победы и поражения (Data Science · A/B анализ)")
+        h_title = QLabel("Что реально влияет на победы и поражения")
         h_title.setObjectName("SectionTitle")
-        h_meta = QLabel(f"Выборка: {hyp.sample_matches} игр ({hyp.wins}В – {hyp.losses}П) · Fisher Exact / Mann–Whitney + FDR")
+        h_meta = QLabel(f"Выборка: {hyp.sample_matches} игр ({hyp.wins}В – {hyp.losses}П)")
         h_meta.setObjectName("MutedLabel")
         h_hdr.addWidget(h_title)
         h_hdr.addStretch(1)
@@ -1216,6 +1271,131 @@ class MatchesPage(QWidget):
         w_lay.addStretch(1)
 
         self.analytics_scroll.setWidget(wrapper)
+
+    def _render_player_growth_detail(self, prof: PlayerErrorProfile) -> None:
+        """Рендерит детальный разбор выбранного игрока: метрики vs норма позиции + персональный тир-лист ошибок (S/A/B/C)."""
+        lay = self._player_detail_layout
+        while lay.count():
+            item = lay.takeAt(0)
+            w = item.widget()
+            if w is not None:
+                w.hide()
+                w.setParent(None)
+                w.deleteLater()
+            elif item.layout() is not None:
+                sub = item.layout()
+                while sub.count():
+                    si = sub.takeAt(0)
+                    sw = si.widget()
+                    if sw is not None:
+                        sw.hide()
+                        sw.setParent(None)
+                        sw.deleteLater()
+
+        hdr = QHBoxLayout()
+        hdr.setSpacing(10)
+        title = QLabel(f"Разбор игрока: {prof.player_name}  ·  {prof.main_role_label}")
+        title.setObjectName("SectionTitle")
+        sub = QLabel(
+            f"{prof.matches} игр ({prof.wins}В – {prof.matches - prof.wins}П · WR {prof.win_rate:.1f}%) · "
+            "Нормы и пороги учитывают реальную позицию игрока в каждом матче"
+        )
+        sub.setObjectName("MutedLabel")
+        hdr.addWidget(title)
+        hdr.addStretch(1)
+        hdr.addWidget(sub)
+        lay.addLayout(hdr)
+
+        # Строка 1: Ролевые ориентиры (метрики игрока vs норма позиции и визави)
+        if prof.metric_comparisons:
+            mc_row = QHBoxLayout()
+            mc_row.setSpacing(8)
+            for mc in prof.metric_comparisons:
+                chip = QFrame()
+                chip.setObjectName("ItemChip")
+                cl = QVBoxLayout(chip)
+                cl.setContentsMargins(10, 7, 10, 7)
+                cl.setSpacing(2)
+
+                lb = QLabel(mc.label)
+                lb.setStyleSheet("color: #8798b0; font-size: 11px; font-weight: 600; border: none;")
+                val_col = "#56e37a" if mc.status == "good" else ("#ff7b7b" if mc.status == "bad" else "#f0f4f8")
+                vl = QLabel(mc.player_value)
+                vl.setStyleSheet(f"color: {val_col}; font-size: 15px; font-weight: 800; border: none;")
+                bm = QLabel(mc.benchmark_text)
+                bm.setStyleSheet("color: #94a3b8; font-size: 10.5px; border: none;")
+                cl.addWidget(lb)
+                cl.addWidget(vl)
+                cl.addWidget(bm)
+                mc_row.addWidget(chip, 1)
+            lay.addLayout(mc_row)
+
+        # Строка 2: Тир-лист самых частых ошибок игрока (S / A / B / C)
+        tl_hdr = QLabel("Тир-лист самых частых ошибок и точек роста (от главных к второстепенным)")
+        tl_hdr.setStyleSheet("color: #cbd5e1; font-size: 12px; font-weight: 700; margin-top: 2px;")
+        lay.addWidget(tl_hdr)
+
+        if not prof.error_tier_list:
+            ok_lbl = QLabel(f"Системных провалов для роли {prof.main_role_label} не выявлено — ровная стабильная игра.")
+            ok_lbl.setStyleSheet("color: #56e37a; font-size: 12px; font-weight: 600;")
+            lay.addWidget(ok_lbl)
+            return
+
+        tier_palette = {
+            "S": ("#dc3545", "#2d1216", "#ff8b8b"),
+            "A": ("#f59e0b", "#2d210d", "#fbbf24"),
+            "B": ("#38bdf8", "#0f2536", "#7dd3fc"),
+            "C": ("#64748b", "#17202c", "#94a3b8"),
+        }
+
+        for ti in prof.error_tier_list:
+            bdr_col, bg_col, txt_col = tier_palette.get(ti.tier, tier_palette["C"])
+            row_box = QFrame()
+            row_box.setStyleSheet(
+                f"QFrame {{ background-color: #121923; border: 1px solid #222e3e; "
+                f"border-left: 3px solid {bdr_col}; border-radius: 6px; }}"
+            )
+            rl = QHBoxLayout(row_box)
+            rl.setContentsMargins(10, 7, 12, 7)
+            rl.setSpacing(10)
+
+            badge = QLabel(ti.tier)
+            badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            badge.setFixedSize(28, 28)
+            badge.setStyleSheet(
+                f"background-color: {bg_col}; color: {txt_col}; border: 1px solid {bdr_col}; "
+                "border-radius: 6px; font-size: 13px; font-weight: 800;"
+            )
+            rl.addWidget(badge)
+
+            info_col = QVBoxLayout()
+            info_col.setSpacing(2)
+            top_line = QHBoxLayout()
+            top_line.setSpacing(8)
+            cat_lbl = QLabel(ti.category)
+            cat_lbl.setStyleSheet("color: #f0f4f8; font-size: 12.5px; font-weight: 700; border: none;")
+            freq_lbl = QLabel(f"{ti.rate_pct:.0f}% игр ({ti.count} из {ti.eligible_matches})")
+            freq_lbl.setStyleSheet("color: #cbd5e1; font-size: 11px; font-weight: 600; border: none;")
+            top_line.addWidget(cat_lbl)
+            top_line.addWidget(freq_lbl)
+
+            if ti.delta_wr is not None and ti.wr_with_error is not None and ti.wr_without_error is not None:
+                d_col = "#ff7b7b" if ti.delta_wr <= -15 else ("#f0b429" if ti.delta_wr <= -5 else "#94a3b8")
+                wr_lbl = QLabel(
+                    f"Винрейт: {ti.wr_without_error:.0f}% → {ti.wr_with_error:.0f}% ({ti.delta_wr:+.0f}%)"
+                )
+                wr_lbl.setStyleSheet(f"color: {d_col}; font-size: 11px; font-weight: 700; border: none;")
+                top_line.addWidget(wr_lbl)
+            top_line.addStretch(1)
+            info_col.addLayout(top_line)
+
+            ev_lbl = QLabel(ti.evidence_text)
+            ev_lbl.setWordWrap(True)
+            ev_lbl.setStyleSheet("color: #94a3b8; font-size: 11px; border: none;")
+            info_col.addWidget(ev_lbl)
+
+            rl.addLayout(info_col, 1)
+            lay.addWidget(row_box)
 
     @staticmethod
     def _select_highlight_events(events: list[dict], limit: int = 5) -> list[dict]:

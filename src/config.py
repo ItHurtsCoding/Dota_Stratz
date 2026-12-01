@@ -9,7 +9,7 @@ from pathlib import Path
 from dotenv import load_dotenv, set_key
 
 # Версия приложения (с каждым новым изменением +0.0.1; после 1.0.10 -> 1.1.0)
-APP_VERSION = "1.5.1"
+APP_VERSION = "1.6.0"
 
 # Корневая директория для пользовательских данных (.env, data/dota_meta.db, images/)
 # и директория встроенных ресурсов (assets/fonts, app_icon) — корректно работает и из Python, и из PyInstaller .exe
