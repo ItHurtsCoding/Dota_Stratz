@@ -11,6 +11,7 @@ class SyncWorker(QThread):
     """Фоновый поток для синхронизации БД и скачивания иконок без фризов UI."""
 
     finished_report = Signal(object)  # SyncReport
+    progress_message = Signal(str)
 
     def __init__(
         self,
@@ -24,6 +25,9 @@ class SyncWorker(QThread):
         hero_ids: list[int] | None = None,
         match_id: int = 0,
         asset_manager: AssetManager | None = None,
+        target_matches: int = 500,
+        team_only: bool = True,
+        min_team_players: int = 2,
     ) -> None:
         super().__init__()
         self.sync_service = sync_service
@@ -36,6 +40,9 @@ class SyncWorker(QThread):
         self.hero_ids = hero_ids or []
         self.match_id = match_id
         self.asset_manager = asset_manager
+        self.target_matches = target_matches
+        self.team_only = team_only
+        self.min_team_players = min_team_players
 
     def run(self) -> None:
         try:
@@ -49,8 +56,11 @@ class SyncWorker(QThread):
                 report = self.sync_service.sync_team(game_mode=self.game_mode)
             elif self.mode == "team_matches":
                 report = self.sync_service.sync_team_matches(
-                    take_per_player=12,
+                    target_matches=self.target_matches,
+                    team_only=self.team_only,
+                    min_team_players=self.min_team_players,
                     game_mode=None,
+                    progress_callback=self.progress_message.emit,
                 )
             elif self.mode == "hero_items":
                 report = self.sync_service.sync_hero_item_builds(

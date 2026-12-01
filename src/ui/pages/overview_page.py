@@ -996,7 +996,7 @@ class OverviewPage(QWidget):
             self.patch_card.set_data("Нет данных", "Нажмите «Обновить»")
 
         # 2 & 3. Матчи команды: KPI «MVP последних игр» + строгий 5-стак для «Последнего матча»
-        all_matches = self.db.get_team_matches(limit=80)
+        all_matches = self.db.get_team_matches(limit=500)
         five_stack_matches = [m for m in all_matches if len(m.players) >= 5]
 
         mvp_sample = (five_stack_matches[:10] if len(five_stack_matches) >= 3 else all_matches[:10])

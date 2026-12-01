@@ -1006,3 +1006,104 @@ def test_ds_easy_hard_lane_mapping_and_ml_shap(tmp_path: Path) -> None:
     # Точная аддитивность SHAP с точностью округления до 0.5%
     reconstructed = ml.base_prob_pct + sum(c.shap_pct for c in ml.contributions)
     assert abs(reconstructed - ml.win_prob_pct) <= 0.6
+
+
+def test_paginated_team_only_match_import(tmp_path: Path) -> None:
+    """Проверяет постраничный импорт матчей команды (skip/isParty, фильтр solo, дедуп, target cap, чанки БД)."""
+    db = DatabaseManager(tmp_path / "paginated.db")
+    db.upsert_heroes([Hero(i, f"npc_dota_hero_h{i}", f"Hero {i}", f"Hero {i}", "str", 0, None) for i in range(1, 12)])
+    db.add_or_update_team_member(101, "P1", "Pos 1", slot=1)
+    db.add_or_update_team_member(102, "P2", "Pos 2", slot=2)
+
+    def _raw_match(mid: int, ts: int, sids: list[int]) -> dict:
+        return {
+            "id": mid,
+            "startDateTime": ts,
+            "durationSeconds": 2100,
+            "didRadiantWin": True,
+            "gameMode": "ALL_PICK_RANKED",
+            "actualRank": 70,
+            "parsedDateTime": ts + 100,
+            "topLaneOutcome": "RADIANT_VICTORY",
+            "midLaneOutcome": "TIE",
+            "bottomLaneOutcome": "DIRE_VICTORY",
+            "winRates": [0.55, 0.60],
+            "radiantNetworthLeads": [0, 1200],
+            "radiantExperienceLeads": [0, 1400],
+            "players": [
+                {
+                    "steamAccountId": sid,
+                    "isRadiant": True,
+                    "isVictory": True,
+                    "heroId": idx + 1,
+                    "position": f"POSITION_{idx + 1}",
+                    "lane": "SAFE_LANE",
+                    "imp": 5,
+                    "kills": 5,
+                    "deaths": 2,
+                    "assists": 10,
+                    "networth": 15000,
+                    "goldPerMinute": 500,
+                    "experiencePerMinute": 600,
+                    "heroDamage": 18000,
+                    "towerDamage": 4000,
+                }
+                for idx, sid in enumerate(sids)
+            ],
+        }
+
+    class _PagedStratz:
+        def __init__(self) -> None:
+            self.calls: list[dict] = []
+
+        def fetch_team_matches(self, steam_account_ids, take_per_player=100, game_mode=None, skip=0, is_party=None):
+            self.calls.append({"take": take_per_player, "skip": skip, "is_party": is_party})
+            if skip == 0:
+                # 6 соло-матчей (должны отфильтроваться!) + 16 командных матчей (дублируются у обоих игроков)
+                # Итого на 1-й странице 16 < target(22), поэтому сервис ОБЯЗАН запросить 2-ю страницу (skip=22)!
+                p1_matches = [_raw_match(99990 + i, 9000 + i, [101, 777]) for i in range(6)] + [
+                    _raw_match(2000 + i, 5000 + i, [101, 102]) for i in range(take_per_player - 6)
+                ]
+                p2_matches = [_raw_match(98990 + i, 9000 + i, [102, 888]) for i in range(6)] + [
+                    _raw_match(2000 + i, 5000 + i, [101, 102]) for i in range(take_per_player - 6)
+                ]
+            else:
+                # 2-я страница: ещё 10 командных матчей -> всего 26, но обрежется до target=22
+                p1_matches = [_raw_match(3000 + i, 4000 + i, [101, 102]) for i in range(10)]
+                p2_matches = []
+            return StratzCallResult(
+                data={
+                    "players": [
+                        {"steamAccountId": 101, "matches": p1_matches},
+                        {"steamAccountId": 102, "matches": p2_matches},
+                    ]
+                },
+                status_code=200,
+                duration_ms=20,
+                rate_limit_headers={},
+            )
+
+    fake_stratz = _PagedStratz()
+    svc = SyncService(db=db, stratz_client=fake_stratz)
+    progress_msgs: list[str] = []
+    rep = svc.sync_team_matches(
+        target_matches=22,
+        team_only=True,
+        min_team_players=2,
+        progress_callback=progress_msgs.append,
+    )
+    assert rep.ok is True
+    assert rep.api_calls_made == 2
+    assert len(fake_stratz.calls) == 2
+    assert all(c["is_party"] is True for c in fake_stratz.calls)
+    assert fake_stratz.calls[1]["skip"] > 0
+    assert len(progress_msgs) >= 2
+
+    saved = db.get_team_matches(limit=500, min_team_players=2)
+    assert len(saved) == 22
+    # Соло-матчи 99990..99995 и 98990..98995 не должны попасть в БД
+    assert all(m.match_id < 98000 for m in saved)
+    # Должны сохраниться именно самые свежие по start_timestamp
+    assert saved[0].start_timestamp >= saved[-1].start_timestamp
+    # Фильтр 5-стак корректно возвращает 0 (т.к. в тестовой команде только 2 игрока)
+    assert db.get_team_matches(limit=500, min_team_players=5) == []

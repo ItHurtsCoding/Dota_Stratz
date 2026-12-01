@@ -195,8 +195,10 @@ def _generate_immortal_prior_dataset(n_samples: int = 360, seed: int = 42) -> tu
 
 
 def get_or_train_draft_model(db: DatabaseManager, game_mode: str = "ALL_PICK_RANKED") -> _TrainedDraftModel:
-    """Обучает (или берёт из кэша) scikit-learn LogisticRegression на реальных матчах + Immortal приоре."""
-    real_matches = db.get_team_matches(limit=200)
+    """Обучает (или берёт из кэша) scikit-learn LogisticRegression на реальных матчах команды + Immortal приоре."""
+    real_matches = db.get_team_matches(party_only=True, limit=1000)
+    if len(real_matches) < 10:
+        real_matches = db.get_team_matches(limit=1000)
     cache_key = (str(db.db_path), len(real_matches), game_mode)
     if cache_key in _MODEL_CACHE:
         return _MODEL_CACHE[cache_key]

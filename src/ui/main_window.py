@@ -581,6 +581,7 @@ class MainWindow(QMainWindow):
         self._worker = worker
         self._set_sync_busy(True)
         self.status_bar.showMessage(start_msg)
+        self._worker.progress_message.connect(self.status_bar.showMessage)
         self._worker.finished_report.connect(self._on_sync_finished)
         self._worker.start()
 
@@ -637,13 +638,28 @@ class MainWindow(QMainWindow):
         )
         self._start_worker(worker, f"Обновление статистики команды ({self.current_game_mode()})...")
 
-    def trigger_team_matches_sync(self) -> None:
+    def trigger_team_matches_sync(
+        self,
+        target_matches: int = 500,
+        team_only: bool = True,
+        min_team_players: int = 2,
+    ) -> None:
         worker = SyncWorker(
             sync_service=self.sync_service,
             mode="team_matches",
             include_constants=False,
+            target_matches=target_matches,
+            team_only=team_only,
+            min_team_players=min_team_players,
         )
-        self._start_worker(worker, "Загрузка проанализированных матчей команды из STRATZ (1 запрос)...")
+        scope_txt = (
+            "строго 5-стак" if (team_only and min_team_players >= 5)
+            else ("только команда 2+" if team_only else "все игры игроков")
+        )
+        self._start_worker(
+            worker,
+            f"Импорт до {target_matches} последних матчей ({scope_txt}) из STRATZ...",
+        )
 
     def trigger_pro_build_sync(self, hero_id: int, bracket_basic: str, position_id: str) -> None:
         worker = SyncWorker(

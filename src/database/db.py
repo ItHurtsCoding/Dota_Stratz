@@ -1258,7 +1258,8 @@ class DatabaseManager:
         steam_account_id: int | None = None,
         party_only: bool = False,
         game_mode: str = "ALL",
-        limit: int = 80,
+        limit: int = 500,
+        min_team_players: int | None = None,
     ) -> list[TeamMatch]:
         """Возвращает сохраненные матчи команды (и всех 10 участников для противостояния)."""
         where_parts: list[str] = [
@@ -1280,14 +1281,16 @@ class DatabaseManager:
             )
             params.append(int(steam_account_id))
 
-        if party_only:
+        eff_min_team = int(min_team_players) if min_team_players is not None else (2 if party_only else 1)
+        if eff_min_team >= 2:
             where_parts.append(
                 """(
                     SELECT COUNT(*) FROM team_match_players tmp2
                     JOIN team_members tm2 ON tm2.steam_account_id = tmp2.steam_account_id
                     WHERE tmp2.match_id = tm.match_id
-                ) >= 2"""
+                ) >= ?"""
             )
+            params.append(eff_min_team)
 
         where_sql = " AND ".join(where_parts)
         params.append(int(limit))
@@ -1307,39 +1310,45 @@ class DatabaseManager:
                 return []
 
             match_ids = [int(r["match_id"]) for r in m_rows]
-            placeholders = ",".join("?" for _ in match_ids)
-
-            p_rows = conn.execute(
-                f"""
-                SELECT
-                    tmp.*,
-                    tmem.custom_name AS member_alias,
-                    tmem.slot AS member_slot,
-                    COALESCE(NULLIF(tmp.persona_name, ''), (
-                        SELECT persona_name FROM player_mode_stats pms
-                        WHERE pms.steam_account_id = tmp.steam_account_id
-                        ORDER BY updated_at DESC LIMIT 1
-                    ), '') AS resolved_persona,
-                    COALESCE(NULLIF(h.display_name, ''), NULLIF(h.ru_name, ''), 'Hero #' || tmp.hero_id) AS hero_name,
-                    COALESCE(h.name, '') AS hero_internal_name
-                FROM team_match_players tmp
-                LEFT JOIN team_members tmem ON tmem.steam_account_id = tmp.steam_account_id
-                LEFT JOIN heroes h ON h.hero_id = tmp.hero_id
-                WHERE tmp.match_id IN ({placeholders})
-                ORDER BY
-                    CASE tmp.position
-                        WHEN 'POSITION_1' THEN 1
-                        WHEN 'POSITION_2' THEN 2
-                        WHEN 'POSITION_3' THEN 3
-                        WHEN 'POSITION_4' THEN 4
-                        WHEN 'POSITION_5' THEN 5
-                        ELSE 9
-                    END ASC,
-                    CASE WHEN tmem.slot BETWEEN 1 AND 5 THEN tmem.slot ELSE 99 END ASC,
-                    tmp.networth DESC
-                """,
-                match_ids,
-            ).fetchall()
+            # Бьём IN (...) чанками по 400 ID, чтобы не упираться в SQLITE_MAX_VARIABLE_NUMBER (999) на 500–2000 матчах
+            p_rows = []
+            chunk_size = 400
+            for start in range(0, len(match_ids), chunk_size):
+                chunk = match_ids[start : start + chunk_size]
+                placeholders = ",".join("?" for _ in chunk)
+                p_rows.extend(
+                    conn.execute(
+                        f"""
+                        SELECT
+                            tmp.*,
+                            tmem.custom_name AS member_alias,
+                            tmem.slot AS member_slot,
+                            COALESCE(NULLIF(tmp.persona_name, ''), (
+                                SELECT persona_name FROM player_mode_stats pms
+                                WHERE pms.steam_account_id = tmp.steam_account_id
+                                ORDER BY updated_at DESC LIMIT 1
+                            ), '') AS resolved_persona,
+                            COALESCE(NULLIF(h.display_name, ''), NULLIF(h.ru_name, ''), 'Hero #' || tmp.hero_id) AS hero_name,
+                            COALESCE(h.name, '') AS hero_internal_name
+                        FROM team_match_players tmp
+                        LEFT JOIN team_members tmem ON tmem.steam_account_id = tmp.steam_account_id
+                        LEFT JOIN heroes h ON h.hero_id = tmp.hero_id
+                        WHERE tmp.match_id IN ({placeholders})
+                        ORDER BY
+                            CASE tmp.position
+                                WHEN 'POSITION_1' THEN 1
+                                WHEN 'POSITION_2' THEN 2
+                                WHEN 'POSITION_3' THEN 3
+                                WHEN 'POSITION_4' THEN 4
+                                WHEN 'POSITION_5' THEN 5
+                                ELSE 9
+                            END ASC,
+                            CASE WHEN tmem.slot BETWEEN 1 AND 5 THEN tmem.slot ELSE 99 END ASC,
+                            tmp.networth DESC
+                        """,
+                        chunk,
+                    ).fetchall()
+                )
 
             item_name_map = {
                 int(r["item_id"]): str(r["name"] or "")

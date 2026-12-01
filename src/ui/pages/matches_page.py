@@ -109,7 +109,7 @@ def _player_map_lane(p: TeamMatchPlayer) -> str:
 class MatchesPage(QWidget):
     """Вкладка 4: Матчи команды — «Кто играл?», цветные линии, 5v5 Противостояние, график NW/XP и разбор линий."""
 
-    request_sync_matches = Signal()
+    request_sync_matches = Signal(int, bool, int)  # target_matches, team_only, min_team_players
     request_sync_match_deep = Signal(int)  # match_id
     team_changed = Signal()
 
@@ -154,10 +154,26 @@ class MatchesPage(QWidget):
         self.mode_analytics_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.mode_analytics_btn.clicked.connect(lambda: self._switch_subview(1))
 
-        self.add_player_btn = QPushButton("+ Игрок по SteamID64")
+        self.add_player_btn = QPushButton("+ Игрок")
+        self.add_player_btn.setToolTip("Добавить или редактировать игроков команды по SteamID64")
         self.add_player_btn.clicked.connect(self._open_add_player_dialog)
 
-        self.sync_matches_btn = QPushButton("Загрузить матчи (1 запрос)")
+        self.import_preset_combo = QComboBox()
+        self.import_preset_combo.setMinimumWidth(182)
+        self.import_preset_combo.addItem("500 матчей · команда", (500, True, 2))
+        self.import_preset_combo.addItem("100 матчей · команда", (100, True, 2))
+        self.import_preset_combo.addItem("250 матчей · команда", (250, True, 2))
+        self.import_preset_combo.addItem("1000 матчей · команда", (1000, True, 2))
+        self.import_preset_combo.addItem("200 матчей · 5-стак", (200, True, 5))
+        self.import_preset_combo.addItem("30 свежих · все игры", (30, False, 1))
+        self.import_preset_combo.setToolTip(
+            "Объём импорта из STRATZ.\n"
+            "«команда» = только совместные игры (2+ игрока ростера, без соло-пабов).\n"
+            "500 матчей команды обычно требуют всего 2–3 запроса STRATZ."
+        )
+        self.import_preset_combo.currentIndexChanged.connect(lambda _i: self._update_sync_button_text())
+
+        self.sync_matches_btn = QPushButton("Загрузить 500 матчей")
         self.sync_matches_btn.setObjectName("PrimaryButton")
         self.sync_matches_btn.clicked.connect(self._on_sync_clicked)
 
@@ -165,8 +181,10 @@ class MatchesPage(QWidget):
         hdr.addWidget(self.mode_matches_btn)
         hdr.addWidget(self.mode_analytics_btn)
         hdr.addWidget(self.add_player_btn)
+        hdr.addWidget(self.import_preset_combo)
         hdr.addWidget(self.sync_matches_btn)
         root.addLayout(hdr)
+        self._update_sync_button_text()
 
         # Панель фильтров (0 квот — локальная БД)
         flt = QHBoxLayout()
@@ -256,13 +274,20 @@ class MatchesPage(QWidget):
         self.refresh_from_db()
         self.team_changed.emit()
 
+    def _current_import_preset(self) -> tuple[int, bool, int]:
+        data = self.import_preset_combo.currentData()
+        if isinstance(data, tuple) and len(data) == 3:
+            return int(data[0]), bool(data[1]), int(data[2])
+        return 500, True, 2
+
     def _on_sync_clicked(self) -> None:
         if self._cooldown_left > 0:
             return
+        target_matches, team_only, min_players = self._current_import_preset()
         self._cooldown_left = self.COOLDOWN_SECONDS
         self._update_sync_button_text()
         self._cooldown_timer.start()
-        self.request_sync_matches.emit()
+        self.request_sync_matches.emit(target_matches, team_only, min_players)
 
     def _tick_cooldown(self) -> None:
         self._cooldown_left = max(0, self._cooldown_left - 1)
@@ -271,14 +296,21 @@ class MatchesPage(QWidget):
         self._update_sync_button_text()
 
     def _update_sync_button_text(self) -> None:
+        target_matches, team_only, min_players = self._current_import_preset()
         if self._cooldown_left > 0:
             self.sync_matches_btn.setText(f"Пауза ({self._cooldown_left}с)")
             self.sync_matches_btn.setEnabled(False)
         else:
-            self.sync_matches_btn.setText("Загрузить матчи (1 запрос)")
+            self.sync_matches_btn.setText(f"Загрузить {target_matches} матчей")
+            scope = "строго 5-стак" if (team_only and min_players >= 5) else ("только команда 2+" if team_only else "все игры игроков")
+            est_calls = max(1, (target_matches + 199) // 200) if min_players < 5 else max(2, (target_matches + 69) // 70)
+            self.sync_matches_btn.setToolTip(
+                f"Импортировать до {target_matches} последних матчей ({scope}) — примерно ~{est_calls}–{est_calls + 2} запроса STRATZ."
+            )
             self.sync_matches_btn.setEnabled(True)
 
     def set_busy(self, busy: bool) -> None:
+        self.import_preset_combo.setEnabled(not busy)
         if busy:
             self.sync_matches_btn.setEnabled(False)
         else:
@@ -302,6 +334,7 @@ class MatchesPage(QWidget):
         self.player_filter.clear()
         self.player_filter.addItem("Вся команда", ("ALL", 0))
         self.player_filter.addItem("Только пати (2+ своих)", ("PARTY", 0))
+        self.player_filter.addItem("Строго 5-стак (5 своих)", ("STACK5", 0))
         for m in members:
             slot_p = f"POS {m.slot} · " if 1 <= m.slot <= 5 else ""
             self.player_filter.addItem(f"{slot_p}{m.custom_name}", ("PLAYER", m.steam_account_id))
@@ -1233,8 +1266,9 @@ class MatchesPage(QWidget):
         matches = self.db.get_team_matches(
             steam_account_id=sid if kind == "PLAYER" else None,
             party_only=(kind == "PARTY"),
+            min_team_players=5 if kind == "STACK5" else (2 if kind == "PARTY" else 1),
             game_mode=mode_code,
-            limit=80,
+            limit=2000,
         )
         self._matches_by_id = {m.match_id: m for m in matches}
 

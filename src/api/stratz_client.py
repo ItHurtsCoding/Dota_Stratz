@@ -204,17 +204,24 @@ class StratzClient:
     def fetch_team_matches(
         self,
         steam_account_ids: list[int],
-        take_per_player: int = 12,
+        take_per_player: int = 100,
         game_mode: str | None = None,
+        skip: int = 0,
+        is_party: bool | None = None,
     ) -> StratzCallResult:
         """
-        1 batch-запрос -> последние проанализированные матчи сразу по ВСЕЙ команде.
-        Максимально бережно к квоте STRATZ: 1 запрос на всю команду!
+        1 batch-запрос -> страница проанализированных матчей сразу по ВСЕЙ команде.
+        Поддерживает пагинацию (take до 100, skip) и серверный фильтр isParty: true.
         """
         if not steam_account_ids:
             return StratzCallResult(data={"players": []}, status_code=200, duration_ms=0, rate_limit_headers={})
 
-        req_parts = [f"take: {int(take_per_player)}"]
+        safe_take = max(1, min(100, int(take_per_player)))
+        req_parts = [f"take: {safe_take}"]
+        if int(skip) > 0:
+            req_parts.append(f"skip: {int(skip)}")
+        if is_party is not None:
+            req_parts.append(f"isParty: {'true' if is_party else 'false'}")
         if game_mode and game_mode in GAME_MODES_BY_CODE:
             mode_num = GAME_MODES_BY_CODE[game_mode].dota_mode_id
             req_parts.append(f"gameModeIds: [{mode_num}]")

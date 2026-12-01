@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import math
+import time
 from collections import defaultdict
 from datetime import datetime, timezone
+from typing import Callable
 
 from src.api.stratz_client import StratzAuthError, StratzClient, StratzError
 from src.api.valve_client import ValveDatafeedClient
@@ -1217,12 +1219,18 @@ class SyncService:
 
     def sync_team_matches(
         self,
-        take_per_player: int = 12,
+        take_per_player: int | None = None,
         game_mode: str | None = None,
+        target_matches: int | None = None,
+        team_only: bool = True,
+        min_team_players: int = 2,
+        progress_callback: Callable[[str], None] | None = None,
     ) -> SyncReport:
         """
-        Загружает последние проанализированные матчи для всех игроков команды
-        ЗА 1 ОДИН batch-запрос STRATZ и сохраняет в локальную SQLite БД.
+        Загружает последние проанализированные матчи команды постраничными batch-запросами STRATZ
+        (до 100 матчей на игрока за 1 запрос) и сохраняет в локальную SQLite БД.
+        При team_only=True запрашивает isParty: true и оставляет только совместные игры команды
+        (min_team_players >= 2, либо строгий 5-стак при min_team_players=5).
         """
         members = self.db.get_team_members()
         if not members:
@@ -1235,37 +1243,128 @@ class SyncService:
         team_ids = {m.steam_account_id for m in members}
         stratz = self._get_stratz_client()
         mode_arg = None if (not game_mode or game_mode == "ALL") else game_mode
-        op_name = f"players.matches.batch({len(team_ids)},take={take_per_player})"
 
-        try:
-            res = stratz.fetch_team_matches(
-                steam_account_ids=sorted(team_ids),
-                take_per_player=take_per_player,
-                game_mode=mode_arg,
-            )
-            self.db.log_api_call("STRATZ", op_name, res.status_code, res.duration_ms, cost_units=1)
-            self._save_rate_limit_headers(res.rate_limit_headers)
-        except StratzError as exc:
-            self.db.log_api_call("STRATZ", op_name, 0, 0, cost_units=1, error_message=str(exc))
-            return SyncReport(ok=False, message=str(exc), api_calls_made=1)
-        except Exception as exc:
-            self.db.log_api_call("STRATZ", op_name, 0, 0, cost_units=1, error_message=str(exc))
-            return SyncReport(ok=False, message=f"Сетевая ошибка STRATZ: {exc}", api_calls_made=1)
+        # Обратная совместимость: если передали только take_per_player без target_matches — 1 лёгкий запрос
+        legacy_single_shot = (take_per_player is not None and target_matches is None)
+        if legacy_single_shot:
+            eff_target = max(1, int(take_per_player)) * max(1, len(team_ids))
+            page_take = max(1, min(100, int(take_per_player)))
+            eff_team_only = False
+            eff_min_players = 1
+            max_pages = 1
+        else:
+            eff_target = max(10, min(2000, int(target_matches or 500)))
+            eff_team_only = bool(team_only) and len(team_ids) >= 2
+            eff_min_players = max(2, min(len(team_ids), int(min_team_players))) if eff_team_only else 1
+            page_take = 100 if eff_target > 40 else max(15, eff_target)
+            # Чем строже фильтр (например, 5-стак), тем глубже разрешаем листать страницы
+            extra_pages = 10 if eff_min_players >= 5 else 6
+            max_pages = max(2, min(20, (eff_target // 80) + extra_pages))
 
-        # Дедуплицируем матчи по match_id (совместные игры приходят от нескольких игроков)
         raw_matches_by_id: dict[int, dict] = {}
-        for p_block in res.data.get("players") or []:
-            if not p_block:
-                continue
-            for m in p_block.get("matches") or []:
-                if not m or not m.get("id"):
+        api_calls_made = 0
+        sorted_ids = sorted(team_ids)
+
+        for page_idx in range(max_pages):
+            skip_val = page_idx * page_take
+            op_name = (
+                f"players.matches.batch({len(team_ids)},take={page_take},skip={skip_val}"
+                f"{',party' if eff_team_only else ''})"
+            )
+            if progress_callback is not None:
+                scope_lbl = (
+                    f"5-стака" if (eff_team_only and eff_min_players >= 5)
+                    else ("команды" if eff_team_only else "игроков")
+                )
+                progress_callback(
+                    f"Загрузка матчей {scope_lbl}: запрос {page_idx + 1} "
+                    f"(найдено {len(raw_matches_by_id)} / {eff_target})..."
+                )
+
+            if page_idx > 0:
+                # Бережём rate-limit STRATZ (8 req/sec)
+                time.sleep(0.22)
+
+            try:
+                if legacy_single_shot:
+                    res = stratz.fetch_team_matches(
+                        steam_account_ids=sorted_ids,
+                        take_per_player=page_take,
+                        game_mode=mode_arg,
+                    )
+                else:
+                    res = stratz.fetch_team_matches(
+                        steam_account_ids=sorted_ids,
+                        take_per_player=page_take,
+                        game_mode=mode_arg,
+                        skip=skip_val,
+                        is_party=True if eff_team_only else None,
+                    )
+                api_calls_made += 1
+                self.db.log_api_call("STRATZ", op_name, res.status_code, res.duration_ms, cost_units=1)
+                self._save_rate_limit_headers(res.rate_limit_headers)
+            except StratzError as exc:
+                self.db.log_api_call("STRATZ", op_name, 0, 0, cost_units=1, error_message=str(exc))
+                if raw_matches_by_id:
+                    break
+                return SyncReport(ok=False, message=str(exc), api_calls_made=api_calls_made)
+            except Exception as exc:
+                self.db.log_api_call("STRATZ", op_name, 0, 0, cost_units=1, error_message=str(exc))
+                if raw_matches_by_id:
+                    break
+                return SyncReport(
+                    ok=False,
+                    message=f"Сетевая ошибка STRATZ: {exc}",
+                    api_calls_made=api_calls_made,
+                )
+
+            players_blocks = res.data.get("players") or []
+            max_returned_for_any_player = 0
+            added_this_page = 0
+
+            for p_block in players_blocks:
+                if not p_block:
                     continue
-                mid = int(m["id"])
-                if mid not in raw_matches_by_id:
+                m_list = p_block.get("matches") or []
+                if len(m_list) > max_returned_for_any_player:
+                    max_returned_for_any_player = len(m_list)
+                for m in m_list:
+                    if not m or not m.get("id"):
+                        continue
+                    mid = int(m["id"])
+                    if mid in raw_matches_by_id:
+                        continue
+                    all_p_raw = m.get("players") or []
+                    our_cnt = sum(
+                        1 for p in all_p_raw if int(p.get("steamAccountId") or 0) in team_ids
+                    )
+                    if our_cnt < eff_min_players:
+                        continue
                     raw_matches_by_id[mid] = m
+                    added_this_page += 1
+
+            # Останавливаемся, если набрали целевое число матчей или у всех игроков кончилась история
+            if len(raw_matches_by_id) >= eff_target:
+                break
+            if max_returned_for_any_player < page_take:
+                break
+            if added_this_page == 0 and page_idx >= 2:
+                break
+
+        # Оставляем ровно N самых свежих матчей (по startDateTime DESC)
+        ordered_raw = sorted(
+            raw_matches_by_id.items(),
+            key=lambda kv: int(kv[1].get("startDateTime") or 0),
+            reverse=True,
+        )
+        if not legacy_single_shot:
+            ordered_raw = ordered_raw[:eff_target]
+
+        if progress_callback is not None:
+            progress_callback(f"Разбор и сохранение {len(ordered_raw)} матчей в локальную БД...")
 
         parsed_matches: list[TeamMatch] = []
-        for mid, m in raw_matches_by_id.items():
+        for mid, m in ordered_raw:
             all_players = m.get("players") or []
             our_players_raw = [p for p in all_players if int(p.get("steamAccountId") or 0) in team_ids]
             if not our_players_raw:
@@ -1411,10 +1510,18 @@ class SyncService:
 
         saved = self.db.upsert_team_matches(parsed_matches)
         self.db.set_meta("last_sync_matches", utc_now_iso())
+        scope_note = (
+            "строго 5-стак" if (eff_team_only and eff_min_players >= 5)
+            else ("только команда 2+" if eff_team_only else "все игры игроков")
+        )
+        calls_word = "запрос" if api_calls_made == 1 else ("запроса" if 2 <= api_calls_made <= 4 else "запросов")
         return SyncReport(
             ok=True,
-            message=f"Загружено матчей команды: {saved} (потрачен ровно 1 запрос STRATZ).",
-            api_calls_made=1,
+            message=(
+                f"Загружено матчей ({scope_note}): {saved} "
+                f"(потрачено {api_calls_made} {calls_word} STRATZ)."
+            ),
+            api_calls_made=api_calls_made,
             meta_rows_updated=saved,
         )
 
@@ -1564,7 +1671,7 @@ class SyncService:
 
     def reanalyze_cached_matches(self) -> int:
         """Пересчитывает вердикты всех уже кэшированных матчей алгоритмом v2 (0 запросов STRATZ)."""
-        matches = self.db.get_team_matches(limit=200)
+        matches = self.db.get_team_matches(limit=2000)
         updates: list[tuple[int, str, str]] = []
         for m in matches:
             deep = self.db.get_match_deep_stats(m.match_id)
