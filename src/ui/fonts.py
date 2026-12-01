@@ -5,32 +5,33 @@ from PySide6.QtWidgets import QApplication
 
 from src.config import FONTS_DIR
 
-UI_FONT_FAMILY = "Manrope"
-DISPLAY_FONT_FAMILY = "Exo 2"
+UI_FONT_FAMILY = "Onest"
+DISPLAY_FONT_FAMILY = "Onest"
+DEFAULT_FONT_PRESET = "onest"
 
 # Кураторский набор шрифтов с отличной кириллицей (все встроены в assets/fonts/)
 FONT_PRESETS: tuple[tuple[str, str, str, str], ...] = (
-    ("manrope_exo", "Manrope + Exo 2 (киберспорт)", "Manrope", "Exo 2"),
+    ("onest", "Onest (мягкая кириллица · по умолч.)", "Onest", "Onest"),
     ("inter", "Inter (эталон дашбордов)", "Inter", "Inter"),
-    ("onest", "Onest (мягкая кириллица)", "Onest", "Onest"),
-    ("rubik", "Rubik (игровой UI)", "Rubik", "Rubik"),
     ("golos", "Golos Text (чёткий русский)", "Golos Text", "Golos Text"),
     ("ibm_plex", "IBM Plex Sans (Data Science)", "IBM Plex Sans", "IBM Plex Sans"),
+    ("rubik", "Rubik (игровой UI)", "Rubik", "Rubik"),
+    ("manrope_exo", "Manrope + Exo 2 (киберспорт)", "Manrope", "Exo 2"),
 )
 FONT_PRESETS_BY_KEY: dict[str, tuple[str, str, str, str]] = {p[0]: p for p in FONT_PRESETS}
 
 _LOADED = False
 
 
-def resolve_font_preset(preset_key: str = "manrope_exo") -> tuple[str, str]:
+def resolve_font_preset(preset_key: str = DEFAULT_FONT_PRESET) -> tuple[str, str]:
     """Возвращает пару (ui_family, display_family) для выбранного пресета шрифта."""
-    entry = FONT_PRESETS_BY_KEY.get(preset_key) or FONT_PRESETS[0]
+    entry = FONT_PRESETS_BY_KEY.get(preset_key) or FONT_PRESETS_BY_KEY[DEFAULT_FONT_PRESET]
     return entry[2], entry[3]
 
 
 def load_app_fonts(
     app: QApplication | None = None,
-    preset_key: str = "manrope_exo",
+    preset_key: str = DEFAULT_FONT_PRESET,
 ) -> tuple[str, str]:
     """
     Регистрирует все встроенные TTF-шрифты из assets/fonts/ в Qt QFontDatabase

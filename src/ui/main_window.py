@@ -38,7 +38,7 @@ from src.database.db import DatabaseManager
 from src.models.domain import SyncReport
 from src.services.asset_manager import AssetManager
 from src.services.sync_service import SyncService
-from src.ui.fonts import load_app_fonts
+from src.ui.fonts import DEFAULT_FONT_PRESET, load_app_fonts
 from src.ui.icon_cache import IconCache
 from src.ui.pages.builds_page import BuildsPage
 from src.ui.pages.draft_simulator_page import DraftSimulatorPage
@@ -164,7 +164,7 @@ class MainWindow(QMainWindow):
         self.setWindowTitle(f"Dota 2 Meta & Team Tracker v{APP_VERSION}")
         self.resize(1420, 860)
         saved_theme = self.db.get_meta("ui_theme", "dark")
-        saved_font = self.db.get_meta("ui_font_preset", "manrope_exo")
+        saved_font = self.db.get_meta("ui_font_preset", DEFAULT_FONT_PRESET)
         load_app_fonts(preset_key=saved_font)
         try:
             saved_scale = float(self.db.get_meta("ui_font_scale", "1.0"))
@@ -403,7 +403,7 @@ class MainWindow(QMainWindow):
         self._switch_page(start_tab)
         central.setFocus()
 
-    def _apply_appearance(self, theme: str, font_scale: float, font_preset: str = "manrope_exo") -> None:
+    def _apply_appearance(self, theme: str, font_scale: float, font_preset: str = DEFAULT_FONT_PRESET) -> None:
         ui_fam, _disp = load_app_fonts(preset_key=font_preset)
         self.setStyleSheet(build_stylesheet(theme, font_scale, font_preset))
         self.status_bar.showMessage(

@@ -42,7 +42,7 @@ from src.config import (
     save_stratz_token,
 )
 from src.database.db import DatabaseManager
-from src.ui.fonts import FONT_PRESETS
+from src.ui.fonts import DEFAULT_FONT_PRESET, FONT_PRESETS
 from src.ui.icon_cache import IconCache
 
 THEME_OPTIONS: tuple[tuple[str, str], ...] = (
@@ -337,7 +337,7 @@ class SettingsPage(QWidget):
     def _on_appearance_changed(self) -> None:
         theme = str(self.theme_combo.currentData() or "dark")
         scale = float(self.scale_combo.currentData() or "1.0")
-        font_preset = str(self.font_preset_combo.currentData() or "manrope_exo")
+        font_preset = str(self.font_preset_combo.currentData() or DEFAULT_FONT_PRESET)
         self.db.set_meta("ui_theme", theme)
         self.db.set_meta("ui_font_scale", str(scale))
         self.db.set_meta("ui_font_preset", font_preset)
@@ -471,7 +471,7 @@ class SettingsPage(QWidget):
         # Восстанавливаем UI-контролы оформления и автоматизации без рекурсивных сигналов
         saved_theme = self.db.get_meta("ui_theme", "dark")
         saved_scale = self.db.get_meta("ui_font_scale", "1.0")
-        saved_font = self.db.get_meta("ui_font_preset", "manrope_exo")
+        saved_font = self.db.get_meta("ui_font_preset", DEFAULT_FONT_PRESET)
         saved_tab = self.db.get_meta("startup_tab_index", "0")
 
         for combo, target in (

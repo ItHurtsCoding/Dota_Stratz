@@ -350,7 +350,7 @@ QStatusBar {
 def build_stylesheet(
     theme: str = "dark",
     font_scale: float = 1.0,
-    font_preset: str = "manrope_exo",
+    font_preset: str = "onest",
 ) -> str:
     """Генерирует QSS для выбранной темы (dark / oled / light), масштаба и семейства шрифта."""
     from src.ui.fonts import resolve_font_preset
