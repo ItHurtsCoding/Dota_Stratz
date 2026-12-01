@@ -8,7 +8,7 @@ from pathlib import Path
 from dotenv import load_dotenv, set_key
 
 # Версия приложения (с каждым новым изменением +0.0.1; после 1.0.10 -> 1.1.0)
-APP_VERSION = "1.2.2"
+APP_VERSION = "1.2.3"
 
 # Корневая директория проекта (E:\stratz)
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -16,6 +16,7 @@ ASSETS_DIR = PROJECT_ROOT / "assets"
 FONTS_DIR = ASSETS_DIR / "fonts"
 DATA_DIR = PROJECT_ROOT / "data"
 DB_PATH = DATA_DIR / "dota_meta.db"
+DEFAULT_TEAM_ROSTER_PATH = DATA_DIR / "team_roster.json"
 ENV_PATH = PROJECT_ROOT / ".env"
 
 # Загружаем переменные окружения из .env (если существует)

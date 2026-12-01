@@ -1,0 +1,32 @@
+[
+  {
+    "slot": 1,
+    "steam_account_id": 297735625,
+    "custom_name": "Богдан",
+    "role_note": "POS 1 · Carry"
+  },
+  {
+    "slot": 2,
+    "steam_account_id": 419248616,
+    "custom_name": "Артём",
+    "role_note": "POS 2 · Mid"
+  },
+  {
+    "slot": 3,
+    "steam_account_id": 851267221,
+    "custom_name": "Сергей",
+    "role_note": "POS 3 · Offlane"
+  },
+  {
+    "slot": 4,
+    "steam_account_id": 241504327,
+    "custom_name": "Максим",
+    "role_note": "POS 4 · Soft Support"
+  },
+  {
+    "slot": 5,
+    "steam_account_id": 884797802,
+    "custom_name": "Захар",
+    "role_note": "POS 5 · Hard Support"
+  }
+]

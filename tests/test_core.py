@@ -805,3 +805,38 @@ def test_gui_headless_smoke(tmp_path: Path) -> None:
     win.deleteLater()
     app.processEvents()
     app.quit()
+
+
+def test_bootstrap_default_team_roster_and_assets_check(tmp_path: Path) -> None:
+    os.environ["QT_QPA_PLATFORM"] = "offscreen"
+    from PySide6.QtWidgets import QApplication
+
+    from src.config import DEFAULT_TEAM_ROSTER_PATH
+    from src.services.asset_manager import AssetManager
+    from src.ui.main_window import MainWindow
+
+    assert DEFAULT_TEAM_ROSTER_PATH.exists(), "data/team_roster.json must exist in repo"
+
+    empty_db = DatabaseManager(tmp_path / "fresh_friend.db")
+    empty_assets = AssetManager(
+        heroes_dir=tmp_path / "h",
+        items_dir=tmp_path / "i",
+        avatars_dir=tmp_path / "a",
+        abilities_dir=tmp_path / "ab",
+    )
+    assert empty_assets.needs_initial_download() is True
+    assert empty_db.get_team_members() == []
+
+    app = QApplication.instance() or QApplication([])
+    sync = SyncService(empty_db)
+    win = MainWindow(empty_db, sync, asset_manager=empty_assets)
+    app.processEvents()
+
+    members = empty_db.get_team_members()
+    assert len(members) == 5
+    assert [m.slot for m in members] == [1, 2, 3, 4, 5]
+    assert empty_db.get_meta("default_roster_imported") == "1"
+
+    win.close()
+    win.deleteLater()
+    app.processEvents()

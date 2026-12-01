@@ -71,6 +71,14 @@ class AssetManager:
         self.avatars_dir.mkdir(parents=True, exist_ok=True)
         self.abilities_dir.mkdir(parents=True, exist_ok=True)
 
+    def needs_initial_download(self, min_heroes: int = 100, min_items: int = 150) -> bool:
+        """Возвращает True, если локальный кэш иконок героев/предметов ещё пустой или неполный."""
+        hero_cnt = sum(1 for p in self.heroes_dir.glob("*.png") if p.stat().st_size > 200)
+        if hero_cnt < min_heroes:
+            return True
+        item_cnt = sum(1 for p in self.items_dir.glob("*.png") if p.stat().st_size > 200)
+        return item_cnt < min_items
+
     def get_ability_icon_path(self, ability_slug: str) -> Path | None:
         slug = (ability_slug or "").strip().lower()
         if not slug:

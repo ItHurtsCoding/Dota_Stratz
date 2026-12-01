@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+
 from PySide6.QtCore import QTimer, QUrl, Qt
 from PySide6.QtGui import QCloseEvent, QDesktopServices, QIcon, QKeySequence, QPixmap, QShortcut
 from PySide6.QtWidgets import (
@@ -24,6 +26,7 @@ from src.config import (
     APP_ICON_ICO,
     APP_ICON_PNG,
     APP_VERSION,
+    DEFAULT_TEAM_ROSTER_PATH,
     GAME_MODES,
     STRATZ_API_PORTAL_URL,
     format_relative_time,
@@ -156,6 +159,7 @@ class MainWindow(QMainWindow):
         self.assets = asset_manager or AssetManager()
         self.icons = IconCache(self.assets)
         self._worker: SyncWorker | None = None
+        self._pending_full_sync = False
 
         self.setWindowTitle(f"Dota 2 Meta & Team Tracker v{APP_VERSION}")
         self.resize(1420, 860)
@@ -172,16 +176,14 @@ class MainWindow(QMainWindow):
                 break
 
         self._build_ui()
+        self._bootstrap_default_team_roster()
         self._restore_saved_mode()
         self._refresh_all_views()
 
         shortcut = QShortcut(QKeySequence("F5"), self)
         shortcut.activated.connect(self.trigger_full_sync)
 
-        if get_auto_sync_on_startup():
-            QTimer.singleShot(350, self._startup_auto_sync)
-        else:
-            QTimer.singleShot(350, self._check_token_on_startup)
+        QTimer.singleShot(350, self._on_startup_sequence)
 
     def _build_ui(self) -> None:
         central = QWidget()
@@ -469,10 +471,66 @@ class MainWindow(QMainWindow):
         self._update_token_banner()
         return self.open_token_setup_dialog(auto_sync_after=False)
 
-    def _check_token_on_startup(self) -> None:
+    def _bootstrap_default_team_roster(self) -> int:
+        """
+        При первом запуске (если таблица team_members пуста) автоматически импортирует
+        состав команды из data/team_roster.json, чтобы друзьям не пришлось вбивать 5 SteamID вручную.
+        """
+        if self.db.get_team_members():
+            return 0
+        if self.db.get_meta("default_roster_imported", "") == "1":
+            return 0
+        if not DEFAULT_TEAM_ROSTER_PATH.exists():
+            return 0
+        try:
+            raw = json.loads(DEFAULT_TEAM_ROSTER_PATH.read_text(encoding="utf-8"))
+        except Exception:
+            return 0
+        if not isinstance(raw, list):
+            return 0
+        imported = 0
+        for row in raw:
+            if not isinstance(row, dict):
+                continue
+            sid = int(row.get("steam_account_id") or 0)
+            if sid <= 0:
+                continue
+            slot_val = int(row.get("slot") or 0)
+            self.db.add_or_update_team_member(
+                steam_account_id=sid,
+                custom_name=str(row.get("custom_name") or "").strip(),
+                role_note=str(row.get("role_note") or "").strip(),
+                slot=slot_val if 1 <= slot_val <= 5 else None,
+            )
+            imported += 1
+        if imported > 0:
+            self.db.set_meta("default_roster_imported", "1")
+        return imported
+
+    def _on_startup_sequence(self) -> None:
         self._update_token_banner()
-        if not get_stratz_token():
+        if self._is_headless():
+            return
+
+        need_icons = self.assets.needs_initial_download()
+        has_token = bool(get_stratz_token())
+
+        if need_icons:
+            # Сразу скачиваем базу героев/предметов Valve + все иконки в фоне (0 квот STRATZ)
+            self.trigger_assets_download()
+            if not has_token:
+                # Пока иконки качаются в фоне, сразу просим ввести бесплатный STRATZ API ключ
+                self.open_token_setup_dialog(auto_sync_after=True)
+            elif get_auto_sync_on_startup():
+                self._pending_full_sync = True
+            return
+
+        if not has_token:
             self.open_token_setup_dialog(auto_sync_after=True)
+            return
+
+        if get_auto_sync_on_startup():
+            self._startup_auto_sync()
 
     def _startup_auto_sync(self) -> None:
         self._update_token_banner()
@@ -533,6 +591,11 @@ class MainWindow(QMainWindow):
         super().closeEvent(event)
 
     def trigger_full_sync(self) -> None:
+        if self._worker is not None and self._worker.isRunning() and self._worker.mode == "assets":
+            if get_stratz_token():
+                self._pending_full_sync = True
+                self.status_bar.showMessage("Иконки докачиваются, затем автоматически обновим данные STRATZ...")
+            return
         worker = SyncWorker(
             sync_service=self.sync_service,
             mode="all",
@@ -636,3 +699,7 @@ class MainWindow(QMainWindow):
         self._set_sync_busy(False)
         prefix = "Готово: " if report.ok else "Внимание: "
         self.status_bar.showMessage(f"{prefix}{report.message}")
+        if self._pending_full_sync:
+            self._pending_full_sync = False
+            if get_stratz_token():
+                QTimer.singleShot(150, self.trigger_full_sync)
