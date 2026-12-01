@@ -85,7 +85,7 @@ class LanesOutcomeDelegate(QStyledItemDelegate):
 
 
 def draw_award_badge_pixmap(award: str, size: int = 18) -> QPixmap:
-    """Рисует векторный значок награды в стиле STRATZ: MVP (золото), TOP CORE (оранж), TOP SUP (бирюза)."""
+    """Рисует векторный значок награды в стиле STRATZ: MVP (фиолетовый), TOP CORE (оранж), TOP SUP (бирюза)."""
     pix = QPixmap(size, size)
     pix.fill(Qt.GlobalColor.transparent)
     if award not in ("MVP", "TOP_CORE", "TOP_SUPPORT"):
@@ -97,9 +97,9 @@ def draw_award_badge_pixmap(award: str, size: int = 18) -> QPixmap:
     r = size / 2.0 - 1.2
 
     if award == "MVP":
-        ring_col = QColor("#f0b429")
-        fill_col = QColor("#362a0e")
-        sym_col = QColor("#ffd859")
+        ring_col = QColor("#a855f7")
+        fill_col = QColor("#2a1642")
+        sym_col = QColor("#d8b4fe")
     elif award == "TOP_CORE":
         ring_col = QColor("#e85d35")
         fill_col = QColor("#3b1a12")
