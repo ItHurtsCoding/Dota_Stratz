@@ -444,10 +444,25 @@ class DraftSimulatorPage(QWidget):
             self._enemy_combos.append(cb)
             ec_lay.addWidget(cb, 1)
 
+        self.random_enemies_btn = QPushButton("Рандом врагов")
+        self.random_enemies_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.random_enemies_btn.setToolTip(
+            "Подобрать 5 около-метовых героев врага строго по позициям (Carry / Mid / Offlane / Soft / Hard) "
+            "без пересечений с вашей командой"
+        )
+        self.random_enemies_btn.setStyleSheet(
+            "QPushButton { background-color: #33161d; color: #fda4af; border: 1px solid #be123c; "
+            "border-radius: 5px; padding: 5px 11px; font-size: 11.5px; font-weight: 700; }"
+            "QPushButton:hover { background-color: #4c1d29; color: #fecdd3; }"
+        )
+        self.random_enemies_btn.clicked.connect(self._randomize_enemies)
+
         clear_en_btn = QPushButton("Сброс врагов")
         clear_en_btn.setObjectName("GhostButton")
         clear_en_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         clear_en_btn.clicked.connect(self._clear_enemies)
+
+        ec_lay.addWidget(self.random_enemies_btn)
         ec_lay.addWidget(clear_en_btn)
         root.addWidget(enemy_card)
 
@@ -497,6 +512,30 @@ class DraftSimulatorPage(QWidget):
         for cb in self._enemy_combos:
             cb.blockSignals(True)
             cb.setCurrentIndex(0)
+            cb.blockSignals(False)
+        self._on_enemy_changed()
+
+    def _randomize_enemies(self) -> None:
+        ally_ids = {c.current_hero_id() for c in self._cards.values() if c.current_hero_id() > 0}
+        prev_enemies = {
+            slot: int(cb.currentData() or 0)
+            for slot, cb in enumerate(self._enemy_combos, start=1)
+        }
+        picked = generate_random_draft(
+            db=self.db,
+            slot_account_ids={},
+            mode="meta_near",
+            game_mode=self._current_game_mode,
+            previous_hero_ids=prev_enemies,
+            exclude_hero_ids=ally_ids,
+        )
+        if not picked:
+            return
+        for slot, cb in enumerate(self._enemy_combos, start=1):
+            hid = picked.get(slot, 0)
+            idx = cb.findData(hid) if hid > 0 else 0
+            cb.blockSignals(True)
+            cb.setCurrentIndex(idx if idx >= 0 else 0)
             cb.blockSignals(False)
         self._on_enemy_changed()
 
@@ -653,6 +692,7 @@ class DraftSimulatorPage(QWidget):
             mode=mode,
             game_mode=self._current_game_mode,
             previous_hero_ids=prev_heroes,
+            exclude_hero_ids=set(self.enemy_hero_ids()),
         )
         if not picked:
             return
@@ -702,10 +742,11 @@ class DraftSimulatorPage(QWidget):
             for card in self._cards.values():
                 card.populate_heroes(heroes)
             sorted_heroes = sorted(heroes, key=lambda x: x.label.lower())
+            enemy_role_hints = ("Carry", "Mid", "Offlane", "Soft Sup", "Hard Sup")
             for idx, cb in enumerate(self._enemy_combos, start=1):
                 cb.blockSignals(True)
                 cb.clear()
-                cb.addItem(f"— Враг {idx} —", 0)
+                cb.addItem(f"— {enemy_role_hints[idx - 1]} —", 0)
                 for h in sorted_heroes:
                     cb.addItem(self.icons.hero_icon(h.name), h.label, h.hero_id)
                 cb.setCurrentIndex(0)

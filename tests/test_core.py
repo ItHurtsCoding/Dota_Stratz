@@ -574,7 +574,7 @@ def test_generate_random_draft_strict_positions(tmp_path: Path) -> None:
         4: {7, 26},
         5: {5, 50},
     }
-    for mode in ("best_mixed", "our_best", "meta"):
+    for mode in ("best_mixed", "our_best", "meta", "meta_near"):
         picked = generate_random_draft(
             db, slot_accounts, mode=mode, game_mode="ALL_PICK_RANKED", rng=random.Random(42)
         )
@@ -584,6 +584,14 @@ def test_generate_random_draft_strict_positions(tmp_path: Path) -> None:
             assert hid in expected_by_slot[slot], f"mode={mode}, slot={slot} got off-role hero {hid}"
         if mode == "our_best":
             assert picked[1] == 1  # Anti-Mage (строго на Carry), а НЕ Dark Seer!
+
+    # Проверка exclude_hero_ids для вражеского рандома (не пересекается с союзниками)
+    ally_set = {1, 13, 55, 7, 5}
+    enemy_picked = generate_random_draft(
+        db, {}, mode="meta_near", game_mode="ALL_PICK_RANKED", exclude_hero_ids=ally_set, rng=random.Random(9)
+    )
+    assert len(enemy_picked) == 5
+    assert set(enemy_picked.values()).isdisjoint(ally_set)
 
 
 def test_draft_push_warning_and_stage_curves(tmp_path: Path) -> None:

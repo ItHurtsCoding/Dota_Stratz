@@ -749,15 +749,17 @@ def generate_random_draft(
     mode: str = "best_mixed",
     game_mode: str = "ALL_PICK_RANKED",
     previous_hero_ids: dict[int, int] | None = None,
+    exclude_hero_ids: set[int] | None = None,
     rng: random.Random | None = None,
 ) -> dict[int, int]:
     """
     Генерирует случайный драфт из 5 уникальных героев строго по позициям (Pos 1–5):
-      - mode="best_mixed": баланс наших лучших героев (50+/150+ игр и хороший WR) + сильной Immortal-меты
+      - mode="best_mixed": баланс наших лучших героев (35+/100+ игр и хороший WR) + сильной Immortal-меты
       - mode="our_best": приоритет личного пула игроков на своей роли (если у игрока нет стат — фоллбек на мету роли)
       - mode="meta": только сильные метовые герои Immortal (S/A/B) строго на своей позиции
+      - mode="meta_near": около-метовые герои (S/A/B/C, топ-26 по роли) — реалистичный драфт врагов в пабе
 
-    Гарантия: ни один герой с долей <10% на позиции (off-role) не попадёт в сгенерированный пик.
+    Гарантия: ни один герой с долей <10% на позиции (off-role) или из exclude_hero_ids не попадёт в пик.
     """
     rnd = rng or random.Random()
     all_heroes = db.get_heroes()
@@ -867,6 +869,12 @@ def generate_random_draft(
             slot_candidates[slot] = top_meta
             continue
 
+        if mode == "meta_near":
+            # Около-метовые герои для вражеского драфта: широкий реалистичный пул S/A/B/C (топ-26 на позиции)
+            near_pool = [(hid, max(1.0, (w / 22.0) ** 1.45)) for hid, w in meta_pool[:26]]
+            slot_candidates[slot] = near_pool or top_meta
+            continue
+
         # 3. Личный пул игрока строго на этой позиции
         personal_scored: list[tuple[int, float, int]] = []
         for hid, sh in valid_heroes:
@@ -916,7 +924,7 @@ def generate_random_draft(
 
     # Выбираем 5 уникальных героев, начиная со слотов с наименьшим числом кандидатов
     picked: dict[int, int] = {}
-    used: set[int] = set()
+    used: set[int] = set(exclude_hero_ids or ())
     prev = previous_hero_ids or {}
     slot_order = sorted(range(1, 6), key=lambda s: len(slot_candidates.get(s, [])))
 
