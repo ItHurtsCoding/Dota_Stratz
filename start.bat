@@ -33,7 +33,7 @@ if errorlevel 1 (
 )
 
 :check_deps
-".venv\Scripts\python.exe" -c "import PySide6, requests, dotenv" >nul 2>nul
+".venv\Scripts\python.exe" -c "import PySide6, requests, dotenv, numpy, scipy" >nul 2>nul
 if not errorlevel 1 goto :check_env
 
 echo [*] Installing dependencies from requirements.txt...
