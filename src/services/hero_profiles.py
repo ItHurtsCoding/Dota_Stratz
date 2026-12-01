@@ -105,6 +105,112 @@ def get_hero_push_tier(hero_id: int) -> int:
     return 0
 
 
+# Потенциал убийства Рошана (Roshan Potential):
+# 3 = элитные/сольные киллеры Рошана (забирают очень рано и сверхбыстро)
+ELITE_ROSHAN_HERO_IDS: set[int] = {
+    11,   # Shadow Fiend (минус-броня + высокий физ DPS)
+    28,   # Slardar (Corrosive Haze -20 брони)
+    38,   # Beastmaster (кабаны + аура скорости атаки)
+    42,   # Wraith King (скелеты + вампиризм)
+    46,   # Templar Assassin (Meld минус-броня + Desolator)
+    59,   # Huskar (ранний соло-Рошан с Armlet)
+    61,   # Broodmother (паучки + вампиризм)
+    70,   # Ursa (Fury Swipes — король Рошана)
+    77,   # Lycan (волки + аура)
+    80,   # Lone Druid (медведь танкует + огромный DPS)
+    82,   # Meepo (ранний Рошан клонами)
+    92,   # Visage (фамильяры + Grave Chill)
+    95,   # Troll Warlord (Fervor — сверхбыстрый DPS)
+}
+
+# 2 = сильный DPS, минус-броня или саммоны для быстрого Рошана в 2–3 героя
+STRONG_ROSHAN_HERO_IDS: set[int] = {
+    1,    # Anti-Mage
+    6,    # Drow Ranger
+    8,    # Juggernaut
+    10,   # Morphling
+    15,   # Razor
+    18,   # Sven
+    20,   # Vengeful Spirit (Wave of Terror + аура урона)
+    21,   # Windranger (Focus Fire)
+    25,   # Lina
+    27,   # Shadow Shaman (змейки)
+    33,   # Enigma (эйдолоны)
+    35,   # Sniper
+    41,   # Faceless Void
+    43,   # Death Prophet (Exorcism)
+    44,   # Phantom Assassin (криты + Desolator/лайфстил)
+    48,   # Luna
+    50,   # Dazzle (минус-броня + хил)
+    52,   # Leshrac
+    53,   # Nature's Prophet
+    54,   # Lifestealer (Feast)
+    56,   # Clinkz
+    63,   # Weaver (The Swarm минус-броня)
+    66,   # Chen
+    69,   # Doom
+    72,   # Gyrocopter
+    73,   # Alchemist (Acid Spray + BAT)
+    81,   # Chaos Knight
+    89,   # Naga Siren
+    93,   # Slark
+    94,   # Medusa
+    99,   # Bristleback (Goo минус-броня)
+    103,  # Elder Titan (Natural Order 0 базовой брони)
+    104,  # Legion Commander
+    109,  # Terrorblade
+    113,  # Arc Warden
+    114,  # Monkey King
+    128,  # Snapfire (Lil' Shredder минус-броня)
+    136,  # Marci
+    138,  # Muerta
+    145,  # Kez
+}
+
+# 1 = вспомогательный урон, бафф скорости атаки или танкование Рошана
+SUPPORT_ROSHAN_HERO_IDS: set[int] = {
+    4,    # Bloodseeker
+    12,   # Phantom Lancer
+    19,   # Tiny
+    29,   # Tidehunter (Gush минус-броня)
+    30,   # Witch Doctor
+    32,   # Riki
+    36,   # Necrophos
+    47,   # Viper
+    49,   # Dragon Knight
+    57,   # Omniknight
+    58,   # Enchantress
+    64,   # Jakiro
+    74,   # Invoker (Alacrity + Forge Spirits)
+    75,   # Silencer
+    76,   # Outworld Destroyer
+    78,   # Brewmaster
+    84,   # Ogre Magi (Bloodlust)
+    85,   # Undying
+    91,   # Io (Overcharge)
+    97,   # Magnus (Empower)
+    102,  # Abaddon
+    108,  # Underlord
+    120,  # Pangolier
+    123,  # Hoodwink
+    135,  # Dawnbreaker
+}
+
+# Герои с сильным снижением брони Рошана (даёт синергетический бонус с физ-корами)
+MINUS_ARMOR_ROSHAN_IDS: set[int] = {11, 20, 28, 29, 46, 50, 63, 73, 74, 99, 103, 128}
+
+
+def get_hero_roshan_tier(hero_id: int) -> int:
+    """Возвращает потенциал героя на Рошане: 3 (элитный/соло), 2 (сильный), 1 (вспомогательный), 0 (слабый)."""
+    if hero_id in ELITE_ROSHAN_HERO_IDS:
+        return 3
+    if hero_id in STRONG_ROSHAN_HERO_IDS:
+        return 2
+    if hero_id in SUPPORT_ROSHAN_HERO_IDS:
+        return 1
+    return 0
+
+
 # Кривая силы каждого из 127 героев: (Laning, Early, Mid, Late, End)
 HERO_STAGE_CURVES: dict[int, tuple[int, int, int, int, int]] = {
     1:   (42, 46, 68, 86, 84),  # Anti-Mage

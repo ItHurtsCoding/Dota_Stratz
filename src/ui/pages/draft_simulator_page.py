@@ -529,11 +529,13 @@ class DraftSimulatorPage(QWidget):
                 r = rep_by_slot.get(s.slot)
                 if r and r.personal_wr is not None and r.personal_matches > 0:
                     if r.personal_tier == "good":
-                        p_col = "#56e37a"
+                        p_col = "#56e37a"    # 100+ игр (хорошо — зелёный)
+                    elif r.personal_tier == "okay":
+                        p_col = "#fb923c"    # 75–100 игр (окей — оранжевый)
                     elif r.personal_tier == "normal":
-                        p_col = "#f0b429"
+                        p_col = "#facc15"    # 35–75 игр (норм — жёлтый)
                     else:
-                        p_col = "#ff7b7b"
+                        p_col = "#ff7b7b"    # <35 игр (плохо — красный)
                     p_html = (
                         f"<span style='color:{p_col}; font-weight:700;'>"
                         f"{r.personal_wr:.0f}% · {r.personal_matches} игр</span>"
@@ -595,9 +597,9 @@ class DraftSimulatorPage(QWidget):
         v_row.setContentsMargins(16, 14, 16, 14)
         v_row.setSpacing(18)
 
-        # Левая часть: Балл, вердикт, резюме и 3 шкалы
+        # Левая часть: Балл, вердикт, резюме, 4 шкалы, 5 стадий и Рошан
         left_col = QVBoxLayout()
-        left_col.setSpacing(10)
+        left_col.setSpacing(7)
 
         badge_row = QHBoxLayout()
         badge_row.setSpacing(10)
@@ -624,7 +626,9 @@ class DraftSimulatorPage(QWidget):
 
         sum_lbl = QLabel(ev.summary)
         sum_lbl.setWordWrap(True)
-        sum_lbl.setStyleSheet("color: #dbe4f0; font-size: 12.5px; line-height: 1.4;")
+        sum_lbl.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
+        sum_lbl.setMinimumHeight(38)
+        sum_lbl.setStyleSheet("color: #dbe4f0; font-size: 12px;")
         left_col.addWidget(sum_lbl)
 
         # 4 шкалы факторов (личный опыт + соответствие позициям + синергия + мета)
@@ -733,6 +737,73 @@ class DraftSimulatorPage(QWidget):
                 s_row.addWidget(sc)
                 s_row.addWidget(badge)
                 left_col.addLayout(s_row)
+
+        # Компактный стат «Потенциал Рошана» (Roshan Potential)
+        sep_r = QFrame()
+        sep_r.setFixedHeight(1)
+        sep_r.setStyleSheet("background-color: #202c3d; border: none; margin-top: 4px; margin-bottom: 2px;")
+        left_col.addWidget(sep_r)
+
+        if ev.roshan_level in ("strong", "good"):
+            r_fg, r_bg, r_bdr = "#56e37a", "#12291c", "#24663c"
+        elif ev.roshan_level == "medium":
+            r_fg, r_bg, r_bdr = "#f0b429", "#2a2110", "#6b501d"
+        else:
+            r_fg, r_bg, r_bdr = "#ff6b6b", "#33161c", "#7d2833"
+
+        r_row = QHBoxLayout()
+        r_row.setSpacing(6)
+        r_row.setContentsMargins(0, 1, 0, 1)
+
+        r_title = QLabel("Рошан")
+        r_title.setFixedWidth(74)
+        r_title.setStyleSheet("color: #e6edf3; font-size: 11.5px; font-weight: 700;")
+
+        r_sub_txt = ", ".join(ev.roshan_heroes[:2]) if ev.roshan_heroes else "мало DPS"
+        if len(r_sub_txt) > 16:
+            r_sub_txt = r_sub_txt[:15] + "…"
+        r_sub = QLabel(r_sub_txt)
+        r_sub.setFixedWidth(104)
+        r_sub.setStyleSheet("color: #8798b0; font-size: 10px; font-weight: 600;")
+
+        r_pb = QProgressBar()
+        r_pb.setRange(0, 100)
+        r_pb.setValue(ev.roshan_score)
+        r_pb.setTextVisible(False)
+        r_pb.setFixedHeight(7)
+        r_pb.setStyleSheet(
+            "QProgressBar { background-color: #10161f; border: 1px solid #202c3d; border-radius: 3px; }"
+            f"QProgressBar::chunk {{ background-color: {r_fg}; border-radius: 3px; }}"
+        )
+        r_tip = (
+            f"Потенциал убийства Рошана: {ev.roshan_score}/100 ({ev.roshan_label})"
+            + (f"\nГлавные герои по Рошану: {', '.join(ev.roshan_heroes)}" if ev.roshan_heroes else "\nВ драфте мало физ. урона и минус-брони по Рошану.")
+        )
+        r_title.setToolTip(r_tip)
+        r_sub.setToolTip(r_tip)
+        r_pb.setToolTip(r_tip)
+
+        r_sc = QLabel(f"{ev.roshan_score}")
+        r_sc.setFixedWidth(24)
+        r_sc.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        r_sc.setStyleSheet(
+            f"font-family: 'Exo 2', 'Manrope', sans-serif; color: {r_fg}; font-size: 11.5px; font-weight: 800;"
+        )
+
+        r_badge = QLabel(ev.roshan_label)
+        r_badge.setFixedWidth(92)
+        r_badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        r_badge.setStyleSheet(
+            f"background-color: {r_bg}; color: {r_fg}; border: 1px solid {r_bdr}; "
+            "border-radius: 4px; padding: 1px 4px; font-size: 9.5px; font-weight: 700;"
+        )
+
+        r_row.addWidget(r_title)
+        r_row.addWidget(r_sub)
+        r_row.addWidget(r_pb, 1)
+        r_row.addWidget(r_sc)
+        r_row.addWidget(r_badge)
+        left_col.addLayout(r_row)
 
         left_col.addStretch(1)
 

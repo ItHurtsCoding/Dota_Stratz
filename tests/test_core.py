@@ -490,8 +490,9 @@ def test_draft_simulator_evaluation(tmp_path: Path) -> None:
         match_count=300,
         win_count=160,
         hero_stats=[
-            PlayerHeroStat(123456789, "ALL_PICK_RANKED", 1, "Anti-Mage", 180, 102, 56.7, 8.0),
+            PlayerHeroStat(123456789, "ALL_PICK_RANKED", 1, "Anti-Mage", 110, 62, 56.4, 8.0),
             PlayerHeroStat(123456789, "ALL_PICK_RANKED", 145, "Kez", 80, 42, 52.5, 2.0),
+            PlayerHeroStat(123456789, "ALL_PICK_RANKED", 138, "Muerta", 50, 26, 52.0, 1.0),
             PlayerHeroStat(123456789, "ALL_PICK_RANKED", 55, "Dark Seer", 12, 6, 50.0, 0.0),
         ],
     )
@@ -500,15 +501,17 @@ def test_draft_simulator_evaluation(tmp_path: Path) -> None:
         [
             DraftSlotInput(1, "Carry", 123456789, "Богдан", heroes[1]),
             DraftSlotInput(2, "Mid", 123456789, "Артём", heroes[145]),
+            DraftSlotInput(3, "Offlane", 123456789, "Сергей", heroes[138]),
             DraftSlotInput(5, "Hard Support", 123456789, "Захар", ds),
         ],
         game_mode="ALL_PICK_RANKED",
     )
-    assert bad_ev.pick_reports[0].personal_tier == "good"    # 180 >= 150
-    assert bad_ev.pick_reports[1].personal_tier == "normal"  # 50 <= 80 < 150
-    assert bad_ev.pick_reports[2].personal_tier == "bad"     # 12 < 50
-    assert bad_ev.pick_reports[2].role_fit_status == "terrible"
-    assert bad_ev.pick_reports[2].main_role_name == "Offlane"
+    assert bad_ev.pick_reports[0].personal_tier == "good"    # 110 >= 100 (зелёный)
+    assert bad_ev.pick_reports[1].personal_tier == "okay"    # 75 <= 80 < 100 (оранжевый)
+    assert bad_ev.pick_reports[2].personal_tier == "normal"  # 35 <= 50 < 75 (жёлтый)
+    assert bad_ev.pick_reports[3].personal_tier == "bad"     # 12 < 35 (красный)
+    assert bad_ev.pick_reports[3].role_fit_status == "terrible"
+    assert bad_ev.pick_reports[3].main_role_name == "Offlane"
     assert any("Dark Seer" in c and "Ужасный выбор на позицию" in c for c in bad_ev.cons)
 
 
@@ -654,6 +657,10 @@ def test_draft_push_warning_and_stage_curves(tmp_path: Path) -> None:
     by_code2 = {s.code: s for s in early_ev.stage_stats}
     assert by_code2["end"].is_dip is True
     assert by_code2["early"].score > by_code2["end"].score + 25
+    # Ursa + Huskar + Lycan — элитные рошан-киллеры -> «Очень быстрый» Рошан (>=78)
+    assert early_ev.roshan_score >= 78
+    assert early_ev.roshan_level == "strong"
+    assert early_ev.roshan_score > pa_ev.roshan_score
 
 
 def test_match_analyzer_v2_throw_and_comeback() -> None:

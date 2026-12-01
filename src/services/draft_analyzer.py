@@ -6,9 +6,11 @@ from dataclasses import dataclass, field
 from src.database.db import DatabaseManager
 from src.models.domain import Hero, PlayerHeroStat
 from src.services.hero_profiles import (
+    MINUS_ARMOR_ROSHAN_IDS,
     STAGE_SLOT_WEIGHTS,
     STAGE_SPECS,
     get_hero_push_tier,
+    get_hero_roshan_tier,
     get_hero_stage_curve,
 )
 
@@ -103,7 +105,7 @@ class DraftPickReport:
     personal_matches: int
     personal_wr: float | None
     personal_imp: float | None
-    personal_tier: str = "bad"        # good (150+) | normal (50..150) | bad (<50)
+    personal_tier: str = "bad"        # good (100+) | okay (75..99) | normal (35..74) | bad (<35)
     role_fit_status: str = "good"     # good (>=10%) | terrible (<10%) | unknown
     role_share_pct: float | None = None
     main_role_name: str = ""
@@ -142,6 +144,10 @@ class DraftEvaluation:
     meta_notes: list[str] = field(default_factory=list)
     stage_stats: list[DraftStageStat] = field(default_factory=list)
     stage_summary: str = ""
+    roshan_score: int = 0              # 0..100 — потенциал убийства Рошана
+    roshan_label: str = ""             # Очень быстрый / Хороший / Средний / Слабый
+    roshan_level: str = "medium"       # strong | good | medium | weak
+    roshan_heroes: list[str] = field(default_factory=list)
     pure_draft_score: int = 0          # 0..100 — оценка чистого драфта БЕЗ учёта личного опыта игроков
     pure_draft_label: str = ""         # Хороший / Нормальный / Плохой
     pure_draft_level: str = "normal"   # good | normal | bad
@@ -214,7 +220,7 @@ def evaluate_team_draft(
         pos_id = f"POSITION_{s.slot}"
         pos_ru = POS_RU_LABEL.get(pos_id, s.role_name)
 
-        # --- A. Личная статистика игрока (ЖЁСТКАЯ ШКАЛА: <50 плохо / 50–150 норм / 150+ хорошо) ---
+        # --- A. Личная статистика игрока (смягчённая шкала: <35 плохо / 35–75 норм / 75–100 окей / 100+ хорошо) ---
         p_stat: PlayerHeroStat | None = None
         if s.steam_account_id > 0:
             p_pool = db.get_player_hero_stats(s.steam_account_id, game_mode=game_mode, limit=200)
@@ -227,33 +233,40 @@ def evaluate_team_draft(
         p_wr = p_stat.win_rate if (p_stat and p_stat.match_count > 0) else None
         p_imp = p_stat.imp if (p_stat and p_stat.match_count > 0) else None
 
-        if p_matches >= 150 and p_wr is not None:
+        if p_matches >= 100 and p_wr is not None:
             p_tier = "good"
-            # 150+ игр = ХОРОШО (база 84, корректируется винрейтом и IMP)
-            pts = 84.0 + (p_wr - 50.0) * 1.4 + max(-6.0, min(8.0, (p_imp or 0.0) * 0.45))
-            pts = max(64.0, min(100.0, pts))
+            # 100+ игр = ХОРОШО (зелёный)
+            pts = 86.0 + (p_wr - 50.0) * 1.4 + max(-6.0, min(8.0, (p_imp or 0.0) * 0.45))
+            pts = max(68.0, min(100.0, pts))
             if p_wr >= 49.0:
                 signature_hits.append(f"{s.player_name} на {s.hero.label} ({p_matches} игр, WR {p_wr:.0f}%)")
             else:
                 low_wr_risks.append(f"{s.player_name} на {s.hero.label} ({p_matches} игр, но низкий WR {p_wr:.0f}%)")
-        elif p_matches >= 50 and p_wr is not None:
-            p_tier = "normal"
-            # 50–150 игр = НОРМАЛЬНО (база 62, корректируется винрейтом и IMP)
-            pts = 62.0 + (p_wr - 50.0) * 1.3 + max(-6.0, min(7.0, (p_imp or 0.0) * 0.35))
-            pts = max(46.0, min(76.0, pts))
+        elif p_matches >= 75 and p_wr is not None:
+            p_tier = "okay"
+            # 75–100 игр = ОКЕЙ (оранжевый)
+            pts = 74.0 + (p_wr - 50.0) * 1.3 + max(-6.0, min(7.0, (p_imp or 0.0) * 0.40))
+            pts = max(60.0, min(88.0, pts))
             if p_wr < 45.0:
+                low_wr_risks.append(f"{s.player_name} на {s.hero.label} (WR {p_wr:.0f}% за {p_matches} игр)")
+        elif p_matches >= 35 and p_wr is not None:
+            p_tier = "normal"
+            # 35–75 игр = НОРМ (жёлтый)
+            pts = 62.0 + (p_wr - 50.0) * 1.2 + max(-6.0, min(7.0, (p_imp or 0.0) * 0.35))
+            pts = max(48.0, min(76.0, pts))
+            if p_wr < 44.0:
                 low_wr_risks.append(f"{s.player_name} на {s.hero.label} (WR {p_wr:.0f}% за {p_matches} игр)")
         else:
             p_tier = "bad"
-            # <50 игр = ПЛОХО! Чем меньше игр, тем жестче штраф
+            # <35 игр = ПЛОХО (красный)
             if p_matches == 0:
-                pts = 10.0
+                pts = 14.0
                 weak_pool_risks.append(f"{s.player_name} на {s.hero.label} (0 игр — нет опыта)")
             else:
                 wr_adj = ((p_wr or 50.0) - 50.0) * 0.35
-                pts = 16.0 + (p_matches / 50.0) * 24.0 + wr_adj
-                pts = max(12.0, min(44.0, pts))
-                weak_pool_risks.append(f"{s.player_name} на {s.hero.label} (мало опыта: {p_matches} игр из 50+)")
+                pts = 22.0 + (p_matches / 35.0) * 28.0 + wr_adj
+                pts = max(16.0, min(52.0, pts))
+                weak_pool_risks.append(f"{s.player_name} на {s.hero.label} (мало опыта: {p_matches} игр из 35+)")
         personal_points.append(pts)
 
         # --- B. Жёсткая проверка соответствия героя выбранной позиции (без «флекса»: <10% = не на своей роли!) ---
@@ -477,6 +490,39 @@ def evaluate_team_draft(
     comp_score = max(10.0, min(100.0, comp_score))
     synergy_score = int(round(pair_score * 0.62 + comp_score * 0.38))
 
+    # 5.2. Потенциал убийства Рошана (Roshan Potential: элитные сольники, физ DPS, минус-броня)
+    roshan_tiers = [(get_hero_roshan_tier(s.hero.hero_id), s.hero.label, s.hero.hero_id) for s in slots]
+    roshan_pts = sum(t for t, _nm, _hid in roshan_tiers)
+    has_elite_rosh = any(t == 3 for t, _nm, _hid in roshan_tiers)
+    has_minus_armor = any(hid in MINUS_ARMOR_ROSHAN_IDS for _t, _nm, hid in roshan_tiers)
+    has_phys_rosh = any(t >= 2 for t, _nm, _hid in roshan_tiers)
+    roshan_raw = 20 + 11 * roshan_pts + (8 if has_elite_rosh else 0) + (6 if (has_minus_armor and has_phys_rosh) else 0)
+    roshan_score = max(15, min(98, int(round(roshan_raw))))
+    roshan_heroes = [nm for t, nm, _hid in sorted(roshan_tiers, key=lambda x: x[0], reverse=True) if t >= 2][:3]
+    if not roshan_heroes:
+        roshan_heroes = [nm for t, nm, _hid in roshan_tiers if t == 1][:2]
+
+    if roshan_score >= 78:
+        roshan_label = "Очень быстрый"
+        roshan_level = "strong"
+        pros.append(
+            f"Очень быстрый Рошан ({roshan_score}/100"
+            + (f": {', '.join(roshan_heroes)}" if roshan_heroes else "")
+            + ") — можно забирать раннего Аегиса."
+        )
+    elif roshan_score >= 65:
+        roshan_label = "Хороший"
+        roshan_level = "good"
+    elif roshan_score >= 48:
+        roshan_label = "Средний"
+        roshan_level = "medium"
+    else:
+        roshan_label = "Слабый"
+        roshan_level = "weak"
+        warnings.append(
+            f"Медленный Рошан ({roshan_score}/100) — мало физ. урона и минус-брони, забирать Аегиса будет долго."
+        )
+
     # 5.5. Кривая силы драфта по 5 стадиям игры (Laning, Early game, Mid game, Late game, End game)
     rep_by_slot_map = {r.slot: r for r in pick_reports}
     stage_stats: list[DraftStageStat] = []
@@ -666,7 +712,7 @@ def evaluate_team_draft(
         else:
             summary = (
                 f"Рискованный пик ({total_score}/100): критически не хватает наигранности на героях "
-                f"(личный пул {players_score}/100 при пороге 50+ / 150+ игр) или сломан баланс ({synergy_score}/100)."
+                f"(личный опыт {players_score}/100 при пороге 35+ / 100+ игр) или сломан баланс ({synergy_score}/100)."
             )
 
     return DraftEvaluation(
@@ -684,6 +730,10 @@ def evaluate_team_draft(
         meta_notes=meta_notes,
         stage_stats=stage_stats,
         stage_summary=stage_summary,
+        roshan_score=roshan_score,
+        roshan_label=roshan_label,
+        roshan_level=roshan_level,
+        roshan_heroes=roshan_heroes,
         pure_draft_score=pure_score,
         pure_draft_label=pure_label,
         pure_draft_level=pure_level,
@@ -758,16 +808,16 @@ def generate_random_draft(
     def _personal_weight(st: PlayerHeroStat) -> float:
         g = int(st.match_count or 0)
         wr = float(st.win_rate or 0.0)
-        if g >= 150:
+        if g >= 100:
             base = 96.0
-        elif g >= 50:
-            base = 64.0
-        elif g >= 20:
-            base = 28.0
-        elif g >= 10:
-            base = 12.0
+        elif g >= 75:
+            base = 78.0
+        elif g >= 35:
+            base = 58.0
+        elif g >= 15:
+            base = 24.0
         else:
-            base = 4.0
+            base = 8.0
 
         if wr >= 56.0:
             wr_mult = 1.45

@@ -1,6 +1,6 @@
 # Математические формулы и алгоритмы Dota 2 Meta Tracker
 
-Этот документ содержит **все точные формулы, веса, пороги и эвристики**, по которым работают аналитические модули приложения (`v1.1.10`).
+Этот документ содержит **все точные формулы, веса, пороги и эвристики**, по которым работают аналитические модули приложения (`v1.2.0`).
 Каждая формула напрямую соответствует исходному коду в `src/`.
 
 ## Содержание
@@ -114,9 +114,9 @@ $$\text{score} = \text{clip}_{[10, 100]}\!\Bigl(44 + T_{\text{WR}} + T_{\text{sh
 Итоговый балл драфта строится из 4 независимых компонент + жёсткого штрафа за пики не на свою позицию.
 
 ### 4.1. Личный опыт игроков (`players_score`, вес 35%)
-Для каждого слота $i \in \{1..5\}$ с личным числом игр $G_i$, винрейтом $\text{WR}_i$ и средним импактом $\text{IMP}_i$:
+Для каждого слота $i \in \{1..5\}$ с личным числом игр $G_i$, винрейтом $\text{WR}_i$ и средним импактом $\text{IMP}_i$ (смягчённая 4-уровневая шкала):
 
-$$P_i = \begin{cases} \text{clip}_{[64, 100]}\!\Bigl(84 + 1.4(\text{WR}_i - 50) + \text{clip}_{[-6, 8]}(0.45 \cdot \text{IMP}_i)\Bigr), & G_i \ge 150 \quad (\text{зелёный}) \\ \text{clip}_{[46, 76]}\!\Bigl(62 + 1.3(\text{WR}_i - 50) + \text{clip}_{[-6, 7]}(0.35 \cdot \text{IMP}_i)\Bigr), & 50 \le G_i < 150 \quad (\text{жёлтый}) \\ \text{clip}_{[12, 44]}\!\Bigl(16 + \frac{G_i}{50}\cdot 24 + 0.35(\text{WR}_i - 50)\Bigr), & 1 \le G_i < 50 \quad (\text{красный}) \\ 10, & G_i = 0 \quad (\text{красный}) \end{cases}$$
+$$P_i = \begin{cases} \text{clip}_{[68, 100]}\!\Bigl(86 + 1.4(\text{WR}_i - 50) + \text{clip}_{[-6, 8]}(0.45 \cdot \text{IMP}_i)\Bigr), & G_i \ge 100 \quad (\text{хорошо · зелёный}) \\ \text{clip}_{[60, 88]}\!\Bigl(74 + 1.3(\text{WR}_i - 50) + \text{clip}_{[-6, 7]}(0.40 \cdot \text{IMP}_i)\Bigr), & 75 \le G_i < 100 \quad (\text{окей · оранжевый}) \\ \text{clip}_{[48, 76]}\!\Bigl(62 + 1.2(\text{WR}_i - 50) + \text{clip}_{[-6, 7]}(0.35 \cdot \text{IMP}_i)\Bigr), & 35 \le G_i < 75 \quad (\text{норм · жёлтый}) \\ \text{clip}_{[16, 52]}\!\Bigl(22 + \frac{G_i}{35}\cdot 28 + 0.35(\text{WR}_i - 50)\Bigr), & 1 \le G_i < 35 \quad (\text{плохо · красный}) \\ 14, & G_i = 0 \quad (\text{плохо · красный}) \end{cases}$$
 
 $$\text{players\_score} = \text{round}\!\left(\frac{1}{k}\sum_{i=1}^{k} P_i\right)$$
 
@@ -177,6 +177,13 @@ $$\text{total\_score} = \text{round}\!\Bigl(\text{base\_score} - \bigl(10 \cdot 
 $$\text{pure\_base} = \frac{0.25 \cdot \text{role\_fit\_score} + 0.25 \cdot \text{synergy\_score} + 0.15 \cdot \text{meta\_score}}{0.65}$$
 
 $$\text{pure\_draft\_score} = \text{clip}_{[5, 100]}\!\Bigl(\text{cap}\bigl(\text{round}(\text{pure\_base} - (10 \cdot n_{\text{off}} + 5 \cdot n_{\text{ext}}))\bigr)\Bigr)$$
+
+### 4.7. Потенциал убийства Рошана (`roshan_score`)
+В `src/services/hero_profiles.py` каждому герою присвоен уровень `get_hero_roshan_tier(h)` $\in \{3, 2, 1, 0\}$ (`3` — элитные сольники вроде *Ursa, Huskar, TA, Troll, Slardar, Lycan*; `2` — сильный DPS/минус-броня; `1` — вспомогательный урон/бафф; `0` — слабый вклад). Сумма по 5 слотам $R_{\text{pts}} = \sum_{i=1}^{5} t(h_i)$:
+
+$$\text{roshan\_score} = \text{clip}_{[15, 98]}\!\Bigl(20 + 11 \cdot R_{\text{pts}} + 8 \cdot \mathbb{1}_{[\exists\, t=3]} + 6 \cdot \mathbb{1}_{[\text{минус-броня} \land \exists\, t\ge 2]}\Bigr)$$
+
+**Уровни:** `Очень быстрый` ($\ge 78$, зелёный), `Хороший` ($65\dots 77$, зелёный), `Средний` ($48\dots 64$, жёлтый), `Слабый` ($< 48$, красный + жёлтое замечание).
 
 ---
 
