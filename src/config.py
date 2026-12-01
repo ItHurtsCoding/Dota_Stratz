@@ -8,7 +8,7 @@ from pathlib import Path
 from dotenv import load_dotenv, set_key
 
 # Версия приложения (с каждым новым изменением +0.0.1; после 1.0.10 -> 1.1.0)
-APP_VERSION = "1.1.2"
+APP_VERSION = "1.1.3"
 
 # Корневая директория проекта (E:\stratz)
 PROJECT_ROOT = Path(__file__).resolve().parent.parent

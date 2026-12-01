@@ -558,6 +558,26 @@ def test_gui_headless_smoke(tmp_path: Path) -> None:
     assert slot1.current_hero_id() == 138
     assert slot1.search_input.text() == ""
 
+    # Регрессионный тест: клик по MatchPlayerColumnCard не падает с RuntimeError (C++ object already deleted)
+    from PySide6.QtCore import QPointF, Qt
+    from PySide6.QtGui import QMouseEvent
+    from src.ui.match_widgets import MatchPlayerColumnCard
+
+    win._switch_page(3)
+    app.processEvents()
+    cards = win.matches_page.detail_scroll.findChildren(MatchPlayerColumnCard)
+    assert len(cards) >= 1
+    ev = QMouseEvent(
+        QMouseEvent.Type.MouseButtonPress,
+        QPointF(10, 10),
+        QPointF(10, 10),
+        Qt.MouseButton.LeftButton,
+        Qt.MouseButton.LeftButton,
+        Qt.KeyboardModifier.NoModifier,
+    )
+    cards[0].mousePressEvent(ev)
+    app.processEvents()
+
     # Переключение всех 7 вкладок и режимов не ломает UI
     for idx in range(7):
         win._switch_page(idx)

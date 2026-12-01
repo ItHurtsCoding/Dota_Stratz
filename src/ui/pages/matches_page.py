@@ -329,6 +329,10 @@ class MatchesPage(QWidget):
 
     def _on_player_card_clicked(self, player: TeamMatchPlayer) -> None:
         self._selected_player_sid = player.steam_account_id
+        # Откладываем перерисовку на следующий тик цикла событий, чтобы не удалять C++ виджет внутри mousePressEvent
+        QTimer.singleShot(0, self._rerender_current_match)
+
+    def _rerender_current_match(self) -> None:
         self._render_match_detail(self._matches_by_id.get(self._selected_match_id))
 
     def _make_lane_matchup_card(

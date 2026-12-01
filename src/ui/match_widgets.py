@@ -360,7 +360,9 @@ class MatchPlayerColumnCard(QFrame):
 
     def mousePressEvent(self, event: QMouseEvent) -> None:
         if event.button() == Qt.MouseButton.LeftButton:
+            event.accept()
             self.clicked.emit(self.player)
+            return
         super().mousePressEvent(event)
 
 

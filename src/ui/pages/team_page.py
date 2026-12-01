@@ -192,7 +192,9 @@ class PlayerProfileCard(QFrame):
 
     def mousePressEvent(self, event: QMouseEvent) -> None:
         if event.button() == Qt.MouseButton.LeftButton:
+            event.accept()
             self.clicked.emit(self.slot, self.steam_account_id)
+            return
         super().mousePressEvent(event)
 
 

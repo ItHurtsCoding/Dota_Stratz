@@ -309,7 +309,9 @@ class RoleMetaHeroCard(QFrame):
 
     def mousePressEvent(self, event: QMouseEvent) -> None:
         if event.button() == Qt.MouseButton.LeftButton:
+            event.accept()
             self.hero_clicked.emit(self.hero_id, self.position_id)
+            return
         super().mousePressEvent(event)
 
 
