@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import re
+import sys
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -10,26 +11,33 @@ from dotenv import load_dotenv, set_key
 # Версия приложения (с каждым новым изменением +0.0.1; после 1.0.10 -> 1.1.0)
 APP_VERSION = "1.5.1"
 
-# Корневая директория проекта (E:\stratz)
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
-ASSETS_DIR = PROJECT_ROOT / "assets"
+# Корневая директория для пользовательских данных (.env, data/dota_meta.db, images/)
+# и директория встроенных ресурсов (assets/fonts, app_icon) — корректно работает и из Python, и из PyInstaller .exe
+IS_FROZEN = bool(getattr(sys, "frozen", False))
+PROJECT_ROOT = Path(sys.executable).resolve().parent if IS_FROZEN else Path(__file__).resolve().parent.parent
+BUNDLE_ROOT = Path(getattr(sys, "_MEIPASS", PROJECT_ROOT)) if IS_FROZEN else PROJECT_ROOT
+
+ASSETS_DIR = BUNDLE_ROOT / "assets"
 FONTS_DIR = ASSETS_DIR / "fonts"
 DATA_DIR = PROJECT_ROOT / "data"
 DB_PATH = DATA_DIR / "dota_meta.db"
-DEFAULT_TEAM_ROSTER_PATH = DATA_DIR / "team_roster.json"
+_user_roster = DATA_DIR / "team_roster.json"
+DEFAULT_TEAM_ROSTER_PATH = _user_roster if _user_roster.exists() else (BUNDLE_ROOT / "data" / "team_roster.json")
 ENV_PATH = PROJECT_ROOT / ".env"
 
 # Загружаем переменные окружения из .env (если существует)
 load_dotenv(dotenv_path=ENV_PATH, override=False)
 
-# Локальное хранилище иконок героев, предметов, способностей, аватаров и иконки приложения (E:\stratz\images)
+# Локальное хранилище иконок героев, предметов, способностей, аватаров и иконки приложения
 IMAGES_DIR = Path(os.getenv("IMAGES_DIR", str(PROJECT_ROOT / "images")))
 HERO_IMAGES_DIR = IMAGES_DIR / "heroes"
 ITEM_IMAGES_DIR = IMAGES_DIR / "items"
 ABILITY_IMAGES_DIR = IMAGES_DIR / "abilities"
 AVATAR_IMAGES_DIR = IMAGES_DIR / "avatars"
-APP_ICON_ICO = IMAGES_DIR / "app_icon.ico"
-APP_ICON_PNG = IMAGES_DIR / "app_icon.png"
+_user_ico = IMAGES_DIR / "app_icon.ico"
+_user_png = IMAGES_DIR / "app_icon.png"
+APP_ICON_ICO = _user_ico if _user_ico.exists() else (BUNDLE_ROOT / "images" / "app_icon.ico")
+APP_ICON_PNG = _user_png if _user_png.exists() else (BUNDLE_ROOT / "images" / "app_icon.png")
 
 STRATZ_GRAPHQL_URL = "https://api.stratz.com/graphql"
 STRATZ_API_PORTAL_URL = "https://stratz.com/api"

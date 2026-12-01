@@ -13,3 +13,6 @@ images/avatars/
 *.lnk
 .pytest_cache/
 *.log
+build/
+dist/
+*.spec
