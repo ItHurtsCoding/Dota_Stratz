@@ -111,7 +111,6 @@ ELITE_ROSHAN_HERO_IDS: set[int] = {
     11,   # Shadow Fiend (минус-броня + высокий физ DPS)
     28,   # Slardar (Corrosive Haze -20 брони)
     38,   # Beastmaster (кабаны + аура скорости атаки)
-    42,   # Wraith King (скелеты + вампиризм)
     46,   # Templar Assassin (Meld минус-броня + Desolator)
     59,   # Huskar (ранний соло-Рошан с Armlet)
     61,   # Broodmother (паучки + вампиризм)
@@ -176,6 +175,7 @@ SUPPORT_ROSHAN_HERO_IDS: set[int] = {
     30,   # Witch Doctor
     32,   # Riki
     36,   # Necrophos
+    42,   # Wraith King (танкование + вампиризм, без быстрого соло-DPS)
     47,   # Viper
     49,   # Dragon Knight
     57,   # Omniknight
